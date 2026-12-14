@@ -292,509 +292,515 @@ jobs:
             build/app/outputs/flutter-apk/Mornye-*.apk.idsig
             build/app/outputs/flutter-apk/SHA256SUMS.txt
 
-  build-ios:
-    runs-on: xcode-27
-    needs: get-version # Only depends on version, NOT android build!
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mobile }}
-    env:
-      MORNYE_DISCORD_SDK: "0"
+  # --- Disabled for now: only Android + Windows x64 publish. Job: build-ios ---
+#   build-ios:
+#     runs-on: xcode-27
+#     needs: get-version # Only depends on version, NOT android build!
+#     if: ${{ github.event_name != 'workflow_dispatch' || inputs.mobile }}
+#     env:
+#       MORNYE_DISCORD_SDK: "0"
+#
+#     steps:
+#       - name: Checkout repository
+#         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+#
+#       # - name: Prepare pinned Discord SDK
+#       #   uses: ./.github/actions/discord-sdk
+#       #   with:
+#       #     passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
+#
+#       - name: Select Xcode 27.1
+#         run: |
+#           sudo xcode-select -s /Applications/Xcode_27.1.app
+#           xcodebuild -version
+#
+#       - name: Build Rust backend for iOS
+#         run: bash scripts/build_ios.sh
+#
+#       - name: Cache CocoaPods
+#         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+#         with:
+#           path: ios/Pods
+#           key: pods-rust-${{ runner.os }}-${{ hashFiles('ios/Podfile', 'ios/Podfile.lock', 'rust_backend/MornyeBackend.podspec', 'rust_backend/Cargo.lock') }}
+#           restore-keys: pods-rust-${{ runner.os }}-
+#
+#       - name: Setup Flutter
+#         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+#         with:
+#           channel: "stable"
+#           flutter-version-file: .fvmrc
+#           cache: true
+#
+#       - name: Cache pub dependencies
+#         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+#         with:
+#           path: ~/.pub-cache
+#           key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+#           restore-keys: pub-${{ runner.os }}-
+#
+#       - name: Get Flutter dependencies
+#         run: |
+#           flutter pub get
+#           dart scripts/gen_l10n.dart
+#
+#       - name: Prepare Flutter framework patch
+#         run: dart scripts/prepare_flutter_sdk.dart
+#
+#       - name: Generate app icons
+#         run: dart run flutter_launcher_icons
+#
+#       - name: Configure Rust application pods
+#         working-directory: ios
+#         run: |
+#           test -f ../third_party/mornye_discord/ios/Frameworks/discord_partner_sdk.xcframework/Info.plist || {
+#             echo "Production requires the official Discord SDK. Run scripts/setup_discord_sdk.sh in the build environment first." >&2
+#             exit 1
+#           }
+#           test -f ../third_party/mornye_discord/ios/Frameworks/Discord-License-Notices.txt
+#           pod install
+#
+#       - name: Build iOS (unsigned)
+#         env:
+#           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+#           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+#         run: |
+#           flutter build ios --release --no-codesign --config-only --target lib/main.dart \
+#             --obfuscate --split-debug-info=build/symbols/ios \
+#             --dart-define="MORNYE_MOBILE=true" \
+#             --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
+#             --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
+#             --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
+#
+#           cd ios
+#           xcodebuild -workspace Runner.xcworkspace \
+#             -scheme Runner \
+#             -configuration Release \
+#             -sdk iphoneos \
+#             -destination 'generic/platform=iOS' \
+#             -archivePath build/Runner.xcarchive \
+#             archive \
+#             CODE_SIGNING_ALLOWED=NO \
+#             CODE_SIGNING_REQUIRED=NO \
+#             CODE_SIGN_IDENTITY="" \
+#             DEVELOPMENT_TEAM=""
+#
+#       - name: Audit Rust iOS archive before packaging
+#         run: |
+#           app="ios/build/Runner.xcarchive/Products/Applications/Runner.app"
+#           for required in \
+#             Extensions/LinkNowPlaying.appex/LinkNowPlaying \
+#             Frameworks/discord_partner_sdk.framework/discord_partner_sdk \
+#             Frameworks/mornye_discord.framework/Discord-License-Notices.txt; do
+#             test -s "$app/$required" || {
+#               echo "Required Discord file missing or empty: $app/$required" >&2
+#               exit 1
+#             }
+#           done
+#           python3 -m unittest discover -s scripts -p 'test_check_backend_ios.py'
+#           python3 scripts/check_backend_ios.py \
+#             ios/build/Runner.xcarchive/Products/Applications/Runner.app \
+#             --dsym ios/build/Runner.xcarchive/dSYMs/Runner.app.dSYM \
+#             --backend rust --archs arm64 --platform ios --release
+#
+#       - name: Create IPA
+#         env:
+#           VERSION: ${{ needs.get-version.outputs.version }}
+#         run: |
+#           mkdir -p build/ios/ipa
+#           cd ios/build/Runner.xcarchive/Products/Applications
+#           mkdir Payload
+#           ditto Runner.app Payload/Runner.app
+#           # Prune non-iOS Flutter assets from the unsigned IPA bundle.
+#           assets="Payload/Runner.app/Frameworks/App.framework/flutter_assets"
+#           if [ -d "$assets" ]; then
+#             rm -rf \
+#               "$assets/packages/media_kit/assets/web" \
+#               "$assets/packages/record_web" \
+#               "$assets/packages/flutter_local_notifications_web"
+#             rm -f \
+#               "$assets/packages/liquid_glass_easy/lib/assets/shaders/metaball_"* \
+#               "$assets/packages/liquid_glass_easy/lib/assets/shaders/liquid_glass_skia.frag" \
+#               "$assets/packages/liquid_glass_easy/lib/assets/shaders/liquid_glass_desktop.frag" \
+#               "$assets/packages/liquid_glass_easy/lib/assets/shaders/liquid_glass_border"* \
+#               "$assets/assets/licenses/usb.txt" \
+#               "$assets/assets/licenses/oboe.txt" \
+#               "$assets/assets/licenses/wavpack.txt" \
+#               "$assets/assets/licenses/flac.txt"
+#           fi
+#           ipa="$GITHUB_WORKSPACE/build/ios/ipa/Mornye-${VERSION}-ios-unsigned.ipa"
+#           rm -f "$ipa"
+#           if command -v 7z >/dev/null 2>&1; then
+#             7z a -tzip -mx=9 "$ipa" Payload >/dev/null
+#           else
+#             zip -r -9 -y "$ipa" Payload
+#           fi
+#           rm -rf Payload
+#
+#       - name: Verify IPA created
+#         env:
+#           VERSION: ${{ needs.get-version.outputs.version }}
+#         run: |
+#           ls -la build/ios/ipa/
+#           if [ ! -f "build/ios/ipa/Mornye-${VERSION}-ios-unsigned.ipa" ]; then
+#             echo "ERROR: IPA not created!"
+#             exit 1
+#           fi
+#
+#       - name: Upload iOS symbol artifacts
+#         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: ios-symbols
+#           retention-days: 90
+#           if-no-files-found: error
+#           path: build/symbols/ios/
+#
+#       - name: Upload IPA artifact
+#         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: ios-ipa
+#           path: build/ios/ipa/Mornye-*.ipa
+#
+#   # Desktop builds mirror .github/workflows/desktop.yml without its Cargo
+#   # cache, then package: a universal dmg (ad hoc signed, not notarized),
+#   # AppImage, deb and Flatpak per Linux architecture, and a Windows installer and
+#   # portable zip. Each job uploads SHA256SUMS-<target>.txt for create-release.
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  # --- Disabled for now: only Android + Windows x64 publish. Job: build-macos ---
+#   build-macos:
+#     name: Build macOS (${{ matrix.arch }})
+#     runs-on: macos-15
+#     needs: get-version
+#     if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop }}
+#     strategy:
+#       fail-fast: false
+#       matrix:
+#         include:
+#           - arch: arm64
+#             xcode_arch: arm64
+#           - arch: x64
+#             xcode_arch: x86_64
+#
+#     steps:
+#       - name: Checkout repository
+#         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+#
+#       - name: Select Xcode 26.1.1
+#         run: |
+#           sudo xcode-select -s /Applications/Xcode_26.1.1.app
+#           xcodebuild -version
+#
+#       - name: Activate pinned Rust toolchain
+#         working-directory: rust_backend
+#         run: rustup show
+#
+#       - name: Build Rust desktop library
+#         env:
+#           MORNYE_MACOS_ARCH: ${{ matrix.xcode_arch }}
+#         run: bash scripts/build_rust_backend.sh desktop
+#
+#       # The from-source LGPL build only changes with the script, which pins
+#       # every source archive.
+#       - name: Cache LGPL FFmpeg build
+#         id: ffmpeg-cache
+#         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+#         with:
+#           path: build/ffmpeg/macos-${{ matrix.arch }}
+#           key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('scripts/fetch_desktop_ffmpeg.sh') }}
+#
+#       - name: Build LGPL FFmpeg
+#         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+#         run: bash scripts/fetch_desktop_ffmpeg.sh "macos-${{ matrix.arch }}"
+#
+#       - name: Setup Flutter
+#         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+#         with:
+#           channel: "stable"
+#           flutter-version-file: .fvmrc
+#           cache: true
+#
+#       - name: Cache pub dependencies
+#         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+#         with:
+#           path: ~/.pub-cache
+#           key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+#           restore-keys: pub-${{ runner.os }}-
+#
+#       - name: Get Flutter dependencies
+#         run: |
+#           flutter pub get
+#           dart scripts/gen_l10n.dart
+#
+#       - name: Prepare Flutter framework patch
+#         run: dart scripts/prepare_flutter_sdk.dart
+#
+#       # A stable self-signed identity keeps keychain access across updates.
+#       # Without the secrets the build stays ad hoc signed.
+#       - name: Set up the signing identity
+#         env:
+#           MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+#           MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+#         run: |
+#           identity="$(bash scripts/setup_macos_signing.sh)"
+#           echo "MORNYE_CODE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+#
+#       # The Xcode "Embed Rust Backend" and "Embed FFmpeg" phases embed the
+#       # library and the FFmpeg tools built above.
+#       - name: Build macOS app
+#         env:
+#           MORNYE_SKIP_RUST_BUILD: "1"
+#           MORNYE_REQUIRE_FFMPEG: "1"
+#           MORNYE_MACOS_ARCH: ${{ matrix.arch }}
+#           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+#           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+#         run: |
+#           flutter build macos --release --target lib/main.dart \
+#             --obfuscate --split-debug-info="build/symbols/macos-${{ matrix.arch }}" \
+#             --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
+#             --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
+#             --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
+#
+#       - name: Package disk image
+#         env:
+#           VERSION: ${{ needs.get-version.outputs.version }}
+#           MORNYE_MACOS_ARCH: ${{ matrix.xcode_arch }}
+#         run: |
+#           app="build/macos/Build/Products/Release/Mornye.app"
+#           test -s "$app/Contents/Frameworks/libmornye_desktop.dylib"
+#           for tool in ffmpeg ffprobe; do
+#             test -x "$app/Contents/Resources/ffmpeg/$tool"
+#             lipo "$app/Contents/Resources/ffmpeg/$tool" -verify_arch "${{ matrix.xcode_arch }}"
+#           done
+#           bash scripts/package_macos_dmg.sh "$app" "build/desktop/Mornye-${VERSION}-macos-${{ matrix.arch }}.dmg"
+#           (cd build/desktop && shasum -a 256 Mornye-*.dmg > "SHA256SUMS-macos-${{ matrix.arch }}.txt")
+#
+#       - name: Upload macOS symbol artifacts
+#         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: desktop-symbols-macos-${{ matrix.arch }}
+#           retention-days: 90
+#           if-no-files-found: error
+#           path: build/symbols/macos-${{ matrix.arch }}/
+#
+#       - name: Upload macOS artifact
+#         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: desktop-release-macos-${{ matrix.arch }}
+#           if-no-files-found: error
+#           path: |
+#             build/desktop/Mornye-*.dmg
+#             build/desktop/SHA256SUMS-macos-${{ matrix.arch }}.txt
 
-      # - name: Prepare pinned Discord SDK
-      #   uses: ./.github/actions/discord-sdk
-      #   with:
-      #     passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
+  # --- Disabled for now: only Android + Windows x64 publish. Job: build-linux ---
+#   build-linux:
+#     name: Build Linux (${{ matrix.arch }})
+#     runs-on: ${{ matrix.runner }}
+#     needs: get-version
+#     if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop }}
+#     strategy:
+#       fail-fast: false
+#       matrix:
+#         include:
+#           - arch: x86_64
+#             deb_arch: amd64
+#             flutter_arch: x64
+#             runner: ubuntu-22.04
+#           - arch: aarch64
+#             deb_arch: arm64
+#             flutter_arch: arm64
+#             runner: ubuntu-22.04-arm
+#
+#     steps:
+#       - name: Checkout repository
+#         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+#
+#       # Same build dependencies as desktop.yml, plus the desktop entry and
+#       # AppStream validators and dpkg-shlibdeps for the deb.
+#       - name: Install Linux build dependencies
+#         run: |
+#           sudo apt-get update
+#           # The image's libunwind-14-dev blocks GStreamer's libunwind-dev
+#           # dependency; asking for it first lets apt replace the LLVM one.
+#           sudo apt-get install -y libunwind-dev
+#           sudo apt-get install -y \
+#             clang cmake ninja-build pkg-config zip file patchelf \
+#             libgtk-3-dev libegl-dev liblzma-dev libsecret-1-dev libstdc++-12-dev \
+#             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+#             libasound2-dev libclang-dev \
+#             desktop-file-utils appstream dpkg-dev
+#
+#       - name: Install rustup
+#         run: |
+#           if ! command -v rustup >/dev/null 2>&1; then
+#             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+#               sh -s -- -y --profile minimal --default-toolchain none
+#             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+#           fi
+#
+#       - name: Activate pinned Rust toolchain
+#         working-directory: rust_backend
+#         run: rustup show
+#
+#       - name: Build Rust desktop library
+#         run: bash scripts/build_rust_backend.sh desktop
+#
+#       - name: Fetch LGPL FFmpeg
+#         run: bash scripts/fetch_desktop_ffmpeg.sh "linux-${{ matrix.flutter_arch }}"
+#
+#       - name: Select the patched desktop Flutter engine
+#         shell: bash
+#         run: |
+#           version="$(jq -r .flutter .fvmrc)"
+#           read -r engine < "patches/flutter/${version}-desktop-engine.version"
+#           echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
+#
+#       - name: Setup Flutter
+#         if: matrix.flutter_arch == 'x64'
+#         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+#         with:
+#           channel: "stable"
+#           flutter-version-file: .fvmrc
+#           cache: true
+#
+#       # Flutter publishes no Linux arm64 SDK archive; a clone of the release
+#       # tag downloads the arm64 Dart SDK and engine on first run.
+#       - name: Setup Flutter (arm64)
+#         if: matrix.flutter_arch == 'arm64'
+#         run: |
+#           flutter_version="$(jq -r .flutter .fvmrc)"
+#           git clone --depth 1 --branch "$flutter_version" \
+#             https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+#           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+#           "$RUNNER_TEMP/flutter/bin/flutter" --version
+#
+#       - name: Cache pub dependencies
+#         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+#         with:
+#           path: ~/.pub-cache
+#           key: pub-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
+#           restore-keys: pub-${{ runner.os }}-${{ runner.arch }}-
+#
+#       - name: Get Flutter dependencies
+#         run: |
+#           flutter pub get
+#           dart scripts/gen_l10n.dart
+#
+#       - name: Prepare Flutter framework patch
+#         run: dart scripts/prepare_flutter_sdk.dart
+#
+#       # linux/CMakeLists.txt installs the Rust library into lib/ and the
+#       # FFmpeg tools staged above into lib/ffmpeg/.
+#       - name: Build Linux bundle
+#         env:
+#           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+#           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+#         run: |
+#           flutter build linux --release --target lib/main.dart \
+#             --obfuscate --split-debug-info="build/symbols/linux-${{ matrix.flutter_arch }}" \
+#             --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
+#             --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
+#             --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
+#
+#       - name: Validate desktop entry and AppStream metadata
+#         run: |
+#           desktop-file-validate linux/packaging/com.zarz.mornye.desktop
+#           appstreamcli validate --no-net --explain linux/packaging/com.zarz.mornye.metainfo.xml ||
+#             echo "::warning::AppStream metadata has validation issues"
+#
+#       - name: Package AppImage and deb
+#         env:
+#           VERSION: ${{ needs.get-version.outputs.version }}
+#           ARCH: ${{ matrix.arch }}
+#           DEB_ARCH: ${{ matrix.deb_arch }}
+#           FLUTTER_ARCH: ${{ matrix.flutter_arch }}
+#         run: |
+#           bundle="build/linux/${FLUTTER_ARCH}/release/bundle"
+#           test -x "$bundle/mornye"
+#           test -s "$bundle/lib/libmornye_desktop.so"
+#           test -x "$bundle/lib/ffmpeg/ffmpeg"
+#           test -x "$bundle/lib/ffmpeg/ffprobe"
+#           test -s "$bundle/lib/ffmpeg/LICENSE.txt"
+#           export MORNYE_PACKAGE_ARCH="$ARCH"
+#           bash scripts/package_linux.sh appimage "$bundle" "$VERSION" \
+#             "build/desktop/Mornye-${VERSION}-linux-${ARCH}.AppImage"
+#           bash scripts/package_linux.sh deb "$bundle" "$VERSION" \
+#             "build/desktop/Mornye-${VERSION}-linux-${DEB_ARCH}.deb"
+#           dpkg-deb --contents "build/desktop/Mornye-${VERSION}-linux-${DEB_ARCH}.deb" |
+#             grep -E 'usr/share/applications/com.zarz.mornye.desktop|usr/lib/mornye/mornye$'
+#           file "build/desktop/Mornye-${VERSION}-linux-${ARCH}.AppImage"
+#           (cd build/desktop && sha256sum Mornye-* > "SHA256SUMS-linux-${ARCH}.txt")
+#
+#       - name: Upload Linux symbol artifacts
+#         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: desktop-symbols-linux-${{ matrix.arch }}
+#           retention-days: 90
+#           if-no-files-found: error
+#           path: build/symbols/linux-${{ matrix.flutter_arch }}/
+#
+#       - name: Upload Linux artifacts
+#         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: desktop-release-linux-${{ matrix.arch }}
+#           if-no-files-found: error
+#           path: |
+#             build/desktop/Mornye-*.AppImage
+#             build/desktop/Mornye-*.deb
+#             build/desktop/SHA256SUMS-linux-*.txt
+#
+#   # Keep the Flutter binary compatible with Ubuntu 22.04. The GNOME SDK
+#   # uses appstreamcli compose, supported by Ubuntu 24.04's flatpak-builder.
 
-      - name: Select Xcode 27.1
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app
-          xcodebuild -version
-
-      - name: Build Rust backend for iOS
-        run: bash scripts/build_ios.sh
-
-      - name: Cache CocoaPods
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ios/Pods
-          key: pods-rust-${{ runner.os }}-${{ hashFiles('ios/Podfile', 'ios/Podfile.lock', 'rust_backend/MornyeBackend.podspec', 'rust_backend/Cargo.lock') }}
-          restore-keys: pods-rust-${{ runner.os }}-
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          channel: "stable"
-          flutter-version-file: .fvmrc
-          cache: true
-
-      - name: Cache pub dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      - name: Get Flutter dependencies
-        run: |
-          flutter pub get
-          dart scripts/gen_l10n.dart
-
-      - name: Prepare Flutter framework patch
-        run: dart scripts/prepare_flutter_sdk.dart
-
-      - name: Generate app icons
-        run: dart run flutter_launcher_icons
-
-      - name: Configure Rust application pods
-        working-directory: ios
-        run: |
-          test -f ../third_party/mornye_discord/ios/Frameworks/discord_partner_sdk.xcframework/Info.plist || {
-            echo "Production requires the official Discord SDK. Run scripts/setup_discord_sdk.sh in the build environment first." >&2
-            exit 1
-          }
-          test -f ../third_party/mornye_discord/ios/Frameworks/Discord-License-Notices.txt
-          pod install
-
-      - name: Build iOS (unsigned)
-        env:
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-        run: |
-          flutter build ios --release --no-codesign --config-only --target lib/main.dart \
-            --obfuscate --split-debug-info=build/symbols/ios \
-            --dart-define="MORNYE_MOBILE=true" \
-            --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
-            --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
-            --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
-
-          cd ios
-          xcodebuild -workspace Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/Runner.xcarchive \
-            archive \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
-
-      - name: Audit Rust iOS archive before packaging
-        run: |
-          app="ios/build/Runner.xcarchive/Products/Applications/Runner.app"
-          for required in \
-            Extensions/LinkNowPlaying.appex/LinkNowPlaying \
-            Frameworks/discord_partner_sdk.framework/discord_partner_sdk \
-            Frameworks/mornye_discord.framework/Discord-License-Notices.txt; do
-            test -s "$app/$required" || {
-              echo "Required Discord file missing or empty: $app/$required" >&2
-              exit 1
-            }
-          done
-          python3 -m unittest discover -s scripts -p 'test_check_backend_ios.py'
-          python3 scripts/check_backend_ios.py \
-            ios/build/Runner.xcarchive/Products/Applications/Runner.app \
-            --dsym ios/build/Runner.xcarchive/dSYMs/Runner.app.dSYM \
-            --backend rust --archs arm64 --platform ios --release
-
-      - name: Create IPA
-        env:
-          VERSION: ${{ needs.get-version.outputs.version }}
-        run: |
-          mkdir -p build/ios/ipa
-          cd ios/build/Runner.xcarchive/Products/Applications
-          mkdir Payload
-          ditto Runner.app Payload/Runner.app
-          # Prune non-iOS Flutter assets from the unsigned IPA bundle.
-          assets="Payload/Runner.app/Frameworks/App.framework/flutter_assets"
-          if [ -d "$assets" ]; then
-            rm -rf \
-              "$assets/packages/media_kit/assets/web" \
-              "$assets/packages/record_web" \
-              "$assets/packages/flutter_local_notifications_web"
-            rm -f \
-              "$assets/packages/liquid_glass_easy/lib/assets/shaders/metaball_"* \
-              "$assets/packages/liquid_glass_easy/lib/assets/shaders/liquid_glass_skia.frag" \
-              "$assets/packages/liquid_glass_easy/lib/assets/shaders/liquid_glass_desktop.frag" \
-              "$assets/packages/liquid_glass_easy/lib/assets/shaders/liquid_glass_border"* \
-              "$assets/assets/licenses/usb.txt" \
-              "$assets/assets/licenses/oboe.txt" \
-              "$assets/assets/licenses/wavpack.txt" \
-              "$assets/assets/licenses/flac.txt"
-          fi
-          ipa="$GITHUB_WORKSPACE/build/ios/ipa/Mornye-${VERSION}-ios-unsigned.ipa"
-          rm -f "$ipa"
-          if command -v 7z >/dev/null 2>&1; then
-            7z a -tzip -mx=9 "$ipa" Payload >/dev/null
-          else
-            zip -r -9 -y "$ipa" Payload
-          fi
-          rm -rf Payload
-
-      - name: Verify IPA created
-        env:
-          VERSION: ${{ needs.get-version.outputs.version }}
-        run: |
-          ls -la build/ios/ipa/
-          if [ ! -f "build/ios/ipa/Mornye-${VERSION}-ios-unsigned.ipa" ]; then
-            echo "ERROR: IPA not created!"
-            exit 1
-          fi
-
-      - name: Upload iOS symbol artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-symbols
-          retention-days: 90
-          if-no-files-found: error
-          path: build/symbols/ios/
-
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-ipa
-          path: build/ios/ipa/Mornye-*.ipa
-
-  # Desktop builds mirror .github/workflows/desktop.yml without its Cargo
-  # cache, then package: a universal dmg (ad hoc signed, not notarized),
-  # AppImage, deb and Flatpak per Linux architecture, and a Windows installer and
-  # portable zip. Each job uploads SHA256SUMS-<target>.txt for create-release.
-  build-macos:
-    name: Build macOS (${{ matrix.arch }})
-    runs-on: macos-15
-    needs: get-version
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            xcode_arch: arm64
-          - arch: x64
-            xcode_arch: x86_64
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Select Xcode 26.1.1
-        run: |
-          sudo xcode-select -s /Applications/Xcode_26.1.1.app
-          xcodebuild -version
-
-      - name: Activate pinned Rust toolchain
-        working-directory: rust_backend
-        run: rustup show
-
-      - name: Build Rust desktop library
-        env:
-          MORNYE_MACOS_ARCH: ${{ matrix.xcode_arch }}
-        run: bash scripts/build_rust_backend.sh desktop
-
-      # The from-source LGPL build only changes with the script, which pins
-      # every source archive.
-      - name: Cache LGPL FFmpeg build
-        id: ffmpeg-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/ffmpeg/macos-${{ matrix.arch }}
-          key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('scripts/fetch_desktop_ffmpeg.sh') }}
-
-      - name: Build LGPL FFmpeg
-        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        run: bash scripts/fetch_desktop_ffmpeg.sh "macos-${{ matrix.arch }}"
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          channel: "stable"
-          flutter-version-file: .fvmrc
-          cache: true
-
-      - name: Cache pub dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      - name: Get Flutter dependencies
-        run: |
-          flutter pub get
-          dart scripts/gen_l10n.dart
-
-      - name: Prepare Flutter framework patch
-        run: dart scripts/prepare_flutter_sdk.dart
-
-      # A stable self-signed identity keeps keychain access across updates.
-      # Without the secrets the build stays ad hoc signed.
-      - name: Set up the signing identity
-        env:
-          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
-          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
-        run: |
-          identity="$(bash scripts/setup_macos_signing.sh)"
-          echo "MORNYE_CODE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-
-      # The Xcode "Embed Rust Backend" and "Embed FFmpeg" phases embed the
-      # library and the FFmpeg tools built above.
-      - name: Build macOS app
-        env:
-          MORNYE_SKIP_RUST_BUILD: "1"
-          MORNYE_REQUIRE_FFMPEG: "1"
-          MORNYE_MACOS_ARCH: ${{ matrix.arch }}
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-        run: |
-          flutter build macos --release --target lib/main.dart \
-            --obfuscate --split-debug-info="build/symbols/macos-${{ matrix.arch }}" \
-            --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
-            --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
-            --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
-
-      - name: Package disk image
-        env:
-          VERSION: ${{ needs.get-version.outputs.version }}
-          MORNYE_MACOS_ARCH: ${{ matrix.xcode_arch }}
-        run: |
-          app="build/macos/Build/Products/Release/Mornye.app"
-          test -s "$app/Contents/Frameworks/libmornye_desktop.dylib"
-          for tool in ffmpeg ffprobe; do
-            test -x "$app/Contents/Resources/ffmpeg/$tool"
-            lipo "$app/Contents/Resources/ffmpeg/$tool" -verify_arch "${{ matrix.xcode_arch }}"
-          done
-          bash scripts/package_macos_dmg.sh "$app" "build/desktop/Mornye-${VERSION}-macos-${{ matrix.arch }}.dmg"
-          (cd build/desktop && shasum -a 256 Mornye-*.dmg > "SHA256SUMS-macos-${{ matrix.arch }}.txt")
-
-      - name: Upload macOS symbol artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-symbols-macos-${{ matrix.arch }}
-          retention-days: 90
-          if-no-files-found: error
-          path: build/symbols/macos-${{ matrix.arch }}/
-
-      - name: Upload macOS artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-release-macos-${{ matrix.arch }}
-          if-no-files-found: error
-          path: |
-            build/desktop/Mornye-*.dmg
-            build/desktop/SHA256SUMS-macos-${{ matrix.arch }}.txt
-
-  build-linux:
-    name: Build Linux (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: get-version
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            deb_arch: amd64
-            flutter_arch: x64
-            runner: ubuntu-22.04
-          - arch: aarch64
-            deb_arch: arm64
-            flutter_arch: arm64
-            runner: ubuntu-22.04-arm
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Same build dependencies as desktop.yml, plus the desktop entry and
-      # AppStream validators and dpkg-shlibdeps for the deb.
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          # The image's libunwind-14-dev blocks GStreamer's libunwind-dev
-          # dependency; asking for it first lets apt replace the LLVM one.
-          sudo apt-get install -y libunwind-dev
-          sudo apt-get install -y \
-            clang cmake ninja-build pkg-config zip file patchelf \
-            libgtk-3-dev libegl-dev liblzma-dev libsecret-1-dev libstdc++-12-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            libasound2-dev libclang-dev \
-            desktop-file-utils appstream dpkg-dev
-
-      - name: Install rustup
-        run: |
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-              sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
-
-      - name: Activate pinned Rust toolchain
-        working-directory: rust_backend
-        run: rustup show
-
-      - name: Build Rust desktop library
-        run: bash scripts/build_rust_backend.sh desktop
-
-      - name: Fetch LGPL FFmpeg
-        run: bash scripts/fetch_desktop_ffmpeg.sh "linux-${{ matrix.flutter_arch }}"
-
-      - name: Select the patched desktop Flutter engine
-        shell: bash
-        run: |
-          version="$(jq -r .flutter .fvmrc)"
-          read -r engine < "patches/flutter/${version}-desktop-engine.version"
-          echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
-
-      - name: Setup Flutter
-        if: matrix.flutter_arch == 'x64'
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          channel: "stable"
-          flutter-version-file: .fvmrc
-          cache: true
-
-      # Flutter publishes no Linux arm64 SDK archive; a clone of the release
-      # tag downloads the arm64 Dart SDK and engine on first run.
-      - name: Setup Flutter (arm64)
-        if: matrix.flutter_arch == 'arm64'
-        run: |
-          flutter_version="$(jq -r .flutter .fvmrc)"
-          git clone --depth 1 --branch "$flutter_version" \
-            https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/flutter/bin/flutter" --version
-
-      - name: Cache pub dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Get Flutter dependencies
-        run: |
-          flutter pub get
-          dart scripts/gen_l10n.dart
-
-      - name: Prepare Flutter framework patch
-        run: dart scripts/prepare_flutter_sdk.dart
-
-      # linux/CMakeLists.txt installs the Rust library into lib/ and the
-      # FFmpeg tools staged above into lib/ffmpeg/.
-      - name: Build Linux bundle
-        env:
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-        run: |
-          flutter build linux --release --target lib/main.dart \
-            --obfuscate --split-debug-info="build/symbols/linux-${{ matrix.flutter_arch }}" \
-            --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
-            --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
-            --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
-
-      - name: Validate desktop entry and AppStream metadata
-        run: |
-          desktop-file-validate linux/packaging/com.zarz.mornye.desktop
-          appstreamcli validate --no-net --explain linux/packaging/com.zarz.mornye.metainfo.xml ||
-            echo "::warning::AppStream metadata has validation issues"
-
-      - name: Package AppImage and deb
-        env:
-          VERSION: ${{ needs.get-version.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-          DEB_ARCH: ${{ matrix.deb_arch }}
-          FLUTTER_ARCH: ${{ matrix.flutter_arch }}
-        run: |
-          bundle="build/linux/${FLUTTER_ARCH}/release/bundle"
-          test -x "$bundle/mornye"
-          test -s "$bundle/lib/libmornye_desktop.so"
-          test -x "$bundle/lib/ffmpeg/ffmpeg"
-          test -x "$bundle/lib/ffmpeg/ffprobe"
-          test -s "$bundle/lib/ffmpeg/LICENSE.txt"
-          export MORNYE_PACKAGE_ARCH="$ARCH"
-          bash scripts/package_linux.sh appimage "$bundle" "$VERSION" \
-            "build/desktop/Mornye-${VERSION}-linux-${ARCH}.AppImage"
-          bash scripts/package_linux.sh deb "$bundle" "$VERSION" \
-            "build/desktop/Mornye-${VERSION}-linux-${DEB_ARCH}.deb"
-          dpkg-deb --contents "build/desktop/Mornye-${VERSION}-linux-${DEB_ARCH}.deb" |
-            grep -E 'usr/share/applications/com.zarz.mornye.desktop|usr/lib/mornye/mornye$'
-          file "build/desktop/Mornye-${VERSION}-linux-${ARCH}.AppImage"
-          (cd build/desktop && sha256sum Mornye-* > "SHA256SUMS-linux-${ARCH}.txt")
-
-      - name: Upload Linux symbol artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-symbols-linux-${{ matrix.arch }}
-          retention-days: 90
-          if-no-files-found: error
-          path: build/symbols/linux-${{ matrix.flutter_arch }}/
-
-      - name: Upload Linux artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-release-linux-${{ matrix.arch }}
-          if-no-files-found: error
-          path: |
-            build/desktop/Mornye-*.AppImage
-            build/desktop/Mornye-*.deb
-            build/desktop/SHA256SUMS-linux-*.txt
-
-  # Keep the Flutter binary compatible with Ubuntu 22.04. The GNOME SDK
-  # uses appstreamcli compose, supported by Ubuntu 24.04's flatpak-builder.
-  build-flatpak:
-    name: Package Flatpak (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: [get-version, build-linux]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            deb_arch: amd64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            deb_arch: arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-release-linux-${{ matrix.arch }}
-          path: build/input
-      - name: Build and install the release bundle
-        env:
-          VERSION: ${{ needs.get-version.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-          DEB_ARCH: ${{ matrix.deb_arch }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
-          (cd build/input && sha256sum --check "SHA256SUMS-linux-${ARCH}.txt")
-          dpkg-deb --extract "build/input/Mornye-${VERSION}-linux-${DEB_ARCH}.deb" build/input/tree
-          flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          artifact="Mornye-${VERSION}-linux-${ARCH}.flatpak"
-          bash scripts/package_linux.sh flatpak build/input/tree/usr/lib/mornye "$VERSION" "build/desktop/$artifact"
-          flatpak --user install --noninteractive "build/desktop/$artifact"
-          installed="$(flatpak --user info --show-location com.zarz.mornye)"
-          grep -F -- '--command=mornye' "$installed/export/share/applications/com.zarz.mornye.desktop"
-          flatpak run --command=sh com.zarz.mornye -ec '
-            test -x /app/bin/mornye
-            /app/lib/mornye/lib/ffmpeg/ffprobe -version
-          '
-          flatpak run --command=python3 com.zarz.mornye -c \
-            'import ctypes; assert ctypes.CDLL("libmpv.so.2").mpv_client_api_version() > 0'
-          (cd build/desktop && sha256sum "$artifact" > "SHA256SUMS-flatpak-${ARCH}.txt")
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-release-flatpak-${{ matrix.arch }}
-          if-no-files-found: error
-          path: |
-            build/desktop/Mornye-*.flatpak
-            build/desktop/SHA256SUMS-flatpak-*.txt
+  # --- Disabled for now: only Android + Windows x64 publish. Job: build-flatpak ---
+#   build-flatpak:
+#     name: Package Flatpak (${{ matrix.arch }})
+#     runs-on: ${{ matrix.runner }}
+#     needs: [get-version, build-linux]
+#     strategy:
+#       fail-fast: false
+#       matrix:
+#         include:
+#           - arch: x86_64
+#             deb_arch: amd64
+#             runner: ubuntu-24.04
+#           - arch: aarch64
+#             deb_arch: arm64
+#             runner: ubuntu-24.04-arm
+#     steps:
+#       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+#       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+#         with:
+#           name: desktop-release-linux-${{ matrix.arch }}
+#           path: build/input
+#       - name: Build and install the release bundle
+#         env:
+#           VERSION: ${{ needs.get-version.outputs.version }}
+#           ARCH: ${{ matrix.arch }}
+#           DEB_ARCH: ${{ matrix.deb_arch }}
+#         run: |
+#           sudo apt-get update
+#           sudo apt-get install -y flatpak flatpak-builder
+#           (cd build/input && sha256sum --check "SHA256SUMS-linux-${ARCH}.txt")
+#           dpkg-deb --extract "build/input/Mornye-${VERSION}-linux-${DEB_ARCH}.deb" build/input/tree
+#           flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+#           artifact="Mornye-${VERSION}-linux-${ARCH}.flatpak"
+#           bash scripts/package_linux.sh flatpak build/input/tree/usr/lib/mornye "$VERSION" "build/desktop/$artifact"
+#           flatpak --user install --noninteractive "build/desktop/$artifact"
+#           installed="$(flatpak --user info --show-location com.zarz.mornye)"
+#           grep -F -- '--command=mornye' "$installed/export/share/applications/com.zarz.mornye.desktop"
+#           flatpak run --command=sh com.zarz.mornye -ec '
+#             test -x /app/bin/mornye
+#             /app/lib/mornye/lib/ffmpeg/ffprobe -version
+#           '
+#           flatpak run --command=python3 com.zarz.mornye -c \
+#             'import ctypes; assert ctypes.CDLL("libmpv.so.2").mpv_client_api_version() > 0'
+#           (cd build/desktop && sha256sum "$artifact" > "SHA256SUMS-flatpak-${ARCH}.txt")
+#       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: desktop-release-flatpak-${{ matrix.arch }}
+#           if-no-files-found: error
+#           path: |
+#             build/desktop/Mornye-*.flatpak
+#             build/desktop/SHA256SUMS-flatpak-*.txt
 
   build-windows:
     name: Build Windows (${{ matrix.arch }})
@@ -806,14 +812,11 @@ jobs:
           - arch: x64
             runner: windows-2022
             rust_target: x86_64-pc-windows-msvc
-          - arch: arm64
-            runner: windows-11-arm
-            rust_target: aarch64-pc-windows-msvc
+          # - arch: arm64
+          #   runner: windows-11-arm
+          #   rust_target: aarch64-pc-windows-msvc
     needs: get-version
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop }}
-    # The release goes out without Windows assets if this job fails. Remove
-    # once a release run of this job is green.
-    continue-on-error: true
     outputs:
       signed: ${{ steps.verify-installer.outputs.signed }}
     permissions:
@@ -1046,13 +1049,13 @@ jobs:
 
   # The phone release. Desktop packages are released separately in
   # SrAlberto/Mornye-Desktop by create-desktop-release.
+
   create-release:
     runs-on: ubuntu-latest
-    needs: [get-version, build-android, build-ios]
+    needs: [get-version, build-android]
     if: >-
       ${{ !cancelled()
-      && needs.build-android.result == 'success'
-      && needs.build-ios.result == 'success' }}
+      && needs.build-android.result == 'success' }}
     permissions:
       contents: write
 
@@ -1083,11 +1086,11 @@ jobs:
           name: android-apk
           path: ./release
 
-      - name: Download iOS IPA
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ios-ipa
-          path: ./release
+      # - name: Download iOS IPA
+      #   uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      #   with:
+      #     name: ios-ipa
+      #     path: ./release
 
       # The Android job's checksums are verified, then one SHA256SUMS.txt
       # covering every asset replaces them.
@@ -1131,14 +1134,10 @@ jobs:
           - **arm32**: \`Mornye-${VERSION}-arm32.apk\` (older devices)
           - \`*.apk.idsig\`: V4 signatures for \`adb install --incremental\` only; normal installs do not need them
 
-          #### iOS
-          - **iOS**: \`Mornye-${VERSION}-ios-unsigned.ipa\` (sideload required)
-
           \`SHA256SUMS.txt\` lists the SHA-256 of every file above.
 
           ### Installation
           **Android**: Enable "Install from unknown sources" and install the APK
-          **iOS**: Use AltStore, Sideloadly, or similar tools to sideload the IPA
           FOOTER
 
           echo "Release body:"
@@ -1159,15 +1158,13 @@ jobs:
   # Desktop packages are released in SrAlberto/Mornye-Desktop, where the
   # desktop updater looks. Releases stay drafts until the repository variable
   # DESKTOP_RELEASES_PUBLIC is 'true', so nothing ships before testing ends.
+
   create-desktop-release:
     runs-on: ubuntu-latest
-    needs: [get-version, build-macos, build-linux, build-flatpak, build-windows]
-    # build-windows may fail without blocking the release (continue-on-error).
+    needs: [get-version, build-windows]
     if: >-
       ${{ !cancelled()
-      && needs.build-macos.result == 'success'
-      && needs.build-linux.result == 'success'
-      && needs.build-flatpak.result == 'success' }}
+      && needs.build-windows.result == 'success' }}
 
     steps:
       - name: Checkout repository
@@ -1287,85 +1284,86 @@ jobs:
           draft: ${{ vars.DESKTOP_RELEASES_PUBLIC != 'true' }}
           prerelease: ${{ needs.get-version.outputs.is_prerelease == 'true' }}
 
-  update-altstore:
-    runs-on: ubuntu-latest
-    needs: [get-version, build-ios, create-release]
-    # !cancelled() keeps an optional build-windows failure upstream of
-    # create-release from skipping this job.
-    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.get-version.outputs.is_prerelease != 'true' }}
-    permissions:
-      contents: write
-
-    steps:
-      - name: Checkout main branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-
-      - name: Download iOS IPA
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ios-ipa
-          path: ./release
-
-      - name: Update apps.json
-        env:
-          VERSION: ${{ needs.get-version.outputs.version }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          VERSION_NUM="${VERSION#v}"
-          DATE=$(date -u +%Y-%m-%d)
-          IPA_FILE=$(find ./release -name "*ios*.ipa" | head -1)
-
-          if [ -z "$IPA_FILE" ]; then
-            echo "WARNING: IPA file not found, skipping apps.json update"
-            exit 0
-          fi
-
-          IPA_SIZE=$(stat -c%s "$IPA_FILE" 2>/dev/null || stat -f%z "$IPA_FILE")
-          BUNDLE_ID=$(python3 - "$IPA_FILE" <<'PY'
-          import plistlib
-          import sys
-          import zipfile
-
-          with zipfile.ZipFile(sys.argv[1]) as ipa:
-              info_path = next(name for name in ipa.namelist()
-                               if name.startswith("Payload/")
-                               and name.count("/") == 2
-                               and name.endswith(".app/Info.plist"))
-              print(plistlib.loads(ipa.read(info_path))["CFBundleIdentifier"])
-          PY
-          )
-
-          if [ ! -f apps.json ]; then
-            echo "WARNING: apps.json not found on main, skipping"
-            exit 0
-          fi
-
-          jq --arg ver "$VERSION_NUM" \
-             --arg bundle "$BUNDLE_ID" \
-             --arg date "$DATE" \
-             --arg url "https://github.com/${REPOSITORY}/releases/download/${VERSION}/Mornye-${VERSION}-ios-unsigned.ipa" \
-             --argjson size "$IPA_SIZE" \
-             '.apps[0].bundleIdentifier = $bundle | .apps[0].version = $ver | .apps[0].versionDate = $date | .apps[0].downloadURL = $url | .apps[0].size = $size' \
-             apps.json > apps.json.tmp && mv apps.json.tmp apps.json
-
-          echo "Updated apps.json:"
-          cat apps.json
-
-      - name: Commit and push
-        env:
-          VERSION: ${{ needs.get-version.outputs.version }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add apps.json
-          if git diff --cached --quiet; then
-            echo "No changes to commit"
-          else
-            git commit -m "chore: update AltStore source to ${VERSION}"
-            git push
-          fi
+  # --- Disabled for now: only Android + Windows x64 publish. Job: update-altstore ---
+#   update-altstore:
+#     runs-on: ubuntu-latest
+#     needs: [get-version, build-ios, create-release]
+#     # !cancelled() keeps an optional build-windows failure upstream of
+#     # create-release from skipping this job.
+#     if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.get-version.outputs.is_prerelease != 'true' }}
+#     permissions:
+#       contents: write
+#
+#     steps:
+#       - name: Checkout main branch
+#         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+#         with:
+#           ref: main
+#
+#       - name: Download iOS IPA
+#         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+#         with:
+#           name: ios-ipa
+#           path: ./release
+#
+#       - name: Update apps.json
+#         env:
+#           VERSION: ${{ needs.get-version.outputs.version }}
+#           REPOSITORY: ${{ github.repository }}
+#         run: |
+#           VERSION_NUM="${VERSION#v}"
+#           DATE=$(date -u +%Y-%m-%d)
+#           IPA_FILE=$(find ./release -name "*ios*.ipa" | head -1)
+#
+#           if [ -z "$IPA_FILE" ]; then
+#             echo "WARNING: IPA file not found, skipping apps.json update"
+#             exit 0
+#           fi
+#
+#           IPA_SIZE=$(stat -c%s "$IPA_FILE" 2>/dev/null || stat -f%z "$IPA_FILE")
+#           BUNDLE_ID=$(python3 - "$IPA_FILE" <<'PY'
+#           import plistlib
+#           import sys
+#           import zipfile
+#
+#           with zipfile.ZipFile(sys.argv[1]) as ipa:
+#               info_path = next(name for name in ipa.namelist()
+#                                if name.startswith("Payload/")
+#                                and name.count("/") == 2
+#                                and name.endswith(".app/Info.plist"))
+#               print(plistlib.loads(ipa.read(info_path))["CFBundleIdentifier"])
+#           PY
+#           )
+#
+#           if [ ! -f apps.json ]; then
+#             echo "WARNING: apps.json not found on main, skipping"
+#             exit 0
+#           fi
+#
+#           jq --arg ver "$VERSION_NUM" \
+#              --arg bundle "$BUNDLE_ID" \
+#              --arg date "$DATE" \
+#              --arg url "https://github.com/${REPOSITORY}/releases/download/${VERSION}/Mornye-${VERSION}-ios-unsigned.ipa" \
+#              --argjson size "$IPA_SIZE" \
+#              '.apps[0].bundleIdentifier = $bundle | .apps[0].version = $ver | .apps[0].versionDate = $date | .apps[0].downloadURL = $url | .apps[0].size = $size' \
+#              apps.json > apps.json.tmp && mv apps.json.tmp apps.json
+#
+#           echo "Updated apps.json:"
+#           cat apps.json
+#
+#       - name: Commit and push
+#         env:
+#           VERSION: ${{ needs.get-version.outputs.version }}
+#         run: |
+#           git config user.name "github-actions[bot]"
+#           git config user.email "github-actions[bot]@users.noreply.github.com"
+#           git add apps.json
+#           if git diff --cached --quiet; then
+#             echo "No changes to commit"
+#           else
+#             git commit -m "chore: update AltStore source to ${VERSION}"
+#             git push
+#           fi
 
   notify-telegram:
     runs-on: ubuntu-latest
@@ -1384,11 +1382,11 @@ jobs:
           name: android-apk
           path: ./release
 
-      - name: Download iOS IPA
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ios-ipa
-          path: ./release
+      # - name: Download iOS IPA
+      #   uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      #   with:
+      #     name: ios-ipa
+      #     path: ./release
 
       - name: Generate changelog with git-cliff for Telegram
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
@@ -1471,3 +1469,4 @@ jobs:
           fi
 
           echo "Telegram notification sent!"
+
