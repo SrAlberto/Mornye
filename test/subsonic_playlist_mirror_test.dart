@@ -184,7 +184,32 @@ void main() {
     expect(await collections.loadPlaylistTracks(mirrorId), isEmpty);
   });
 
-  test('a mirror of another connection is untouched', () async {
+  Future<NetworkConnection> saveOtherConnection(String id) async {
+    final other = NetworkConnection(
+      id: id,
+      name: 'Other server',
+      protocol: NetworkProtocol.subsonic,
+      address: connection.address,
+      username: connection.username,
+      password: connection.password,
+    );
+    await storage.save(other);
+    return other;
+  }
+
+  Future<void> seedMirror(String connectionId, String serverPlaylistId) =>
+      collections.upsertPlaylist(
+        id: subsonicMirroredPlaylistId(connectionId, serverPlaylistId),
+        name: 'Seeded',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      );
+
+  test('a mirror of another saved connection is untouched', () async {
+    await saveOtherConnection('other-connection');
+    // A playlist this server does not have, mirrored by the other saved
+    // connection (its own server): mirroring here must not touch it.
+    await seedMirror('other-connection', 'pl-other');
     server.playlists = [
       {
         'id': 'pl1',
@@ -192,19 +217,94 @@ void main() {
         'entry': [serverSong('s1', 'One')],
       },
     ];
-    await mirror.mirror(connection);
-    final otherId = subsonicMirroredPlaylistId('other-connection', 'pl1');
-    await collections.upsertPlaylist(
-      id: otherId,
-      name: 'Theirs',
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    );
 
-    server.playlists = [];
     await mirror.mirror(connection);
 
     final remaining = await collections.loadMirroredPlaylistRows('subsonic:');
-    expect(remaining.map((r) => r.id), [otherId]);
+    expect(
+      remaining.map((r) => r.id),
+      unorderedEquals([
+        subsonicMirroredPlaylistId('fixture', 'pl1'),
+        subsonicMirroredPlaylistId('other-connection', 'pl-other'),
+      ]),
+    );
+  });
+
+  test('the same server playlist mirrored twice collapses to one', () async {
+    await saveOtherConnection('other-connection');
+    // The same playlist mirrored under an earlier connection id (the
+    // connection was recreated): one copy must survive, not all of them.
+    await seedMirror('other-connection', 'pl1');
+    server.playlists = [
+      {
+        'id': 'pl1',
+        'name': 'Mine',
+        'entry': [serverSong('s1', 'One')],
+      },
+    ];
+
+    await mirror.mirror(connection);
+
+    final remaining = await collections.loadMirroredPlaylistRows('subsonic:');
+    expect(remaining.map((r) => r.id), [
+      subsonicMirroredPlaylistId('fixture', 'pl1'),
+    ]);
+    expect(
+      (await collections.loadPlaylistTracks(remaining.single.id)).single.name,
+      'One',
+    );
+  });
+
+  test('mirrors of a deleted connection are removed', () async {
+    // No such saved connection: its mirrors are orphans, even for playlists
+    // this server still has or dropped long ago.
+    await seedMirror('ghost-connection', 'pl1');
+    await seedMirror('ghost-connection', 'pl-gone');
+    server.playlists = [
+      {
+        'id': 'pl1',
+        'name': 'Mine',
+        'entry': [serverSong('s1', 'One')],
+      },
+    ];
+
+    await mirror.mirror(connection);
+
+    final remaining = await collections.loadMirroredPlaylistRows('subsonic:');
+    expect(remaining.map((r) => r.id), [
+      subsonicMirroredPlaylistId('fixture', 'pl1'),
+    ]);
+  });
+
+  test('a cancelled mirror still deletes what the server dropped', () async {
+    server.playlists = [
+      {
+        'id': 'pl1',
+        'name': 'Kept',
+        'entry': [serverSong('s1', 'One')],
+      },
+      {
+        'id': 'pl2',
+        'name': 'Dropped',
+        'entry': [serverSong('s2', 'Two')],
+      },
+    ];
+    await mirror.mirror(connection);
+
+    server.playlists = [
+      {
+        'id': 'pl1',
+        'name': 'Kept',
+        'entry': [serverSong('s1', 'One')],
+      },
+    ];
+    // Cancelled from the start: nothing is rewritten, but the dropped
+    // playlist's mirror must not linger.
+    expect(await mirror.mirror(connection, isCancelled: () => true), isTrue);
+
+    final remaining = await collections.loadMirroredPlaylistRows('subsonic:');
+    expect(remaining.map((r) => r.id), [
+      subsonicMirroredPlaylistId('fixture', 'pl1'),
+    ]);
   });
 }

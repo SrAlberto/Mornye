@@ -22,11 +22,23 @@ String subsonicMirroredPlaylistId(
   String serverPlaylistId,
 ) =>
     '$subsonicMirroredPlaylistPrefix$connectionId:'
-    '${sha256.convert(utf8.encode(serverPlaylistId))}';
+    '${_serverPlaylistHash(serverPlaylistId)}';
 
 /// The id prefix of every mirror of connection [connectionId].
 String subsonicMirroredPlaylistScope(String connectionId) =>
     '$subsonicMirroredPlaylistPrefix$connectionId:';
+
+/// The part of a mirror id that identifies the server playlist across
+/// connections: `<connectionId>:<hash>` behind the `subsonic:` prefix.
+({String connectionId, String hash})? parseSubsonicMirroredId(String id) {
+  final parts = id.split(':');
+  if (parts.length != 3 || parts[0] != 'subsonic') return null;
+  if (parts[1].isEmpty || parts[2].isEmpty) return null;
+  return (connectionId: parts[1], hash: parts[2]);
+}
+
+String _serverPlaylistHash(String serverPlaylistId) =>
+    sha256.convert(utf8.encode(serverPlaylistId)).toString();
 
 /// Mirrors a Subsonic server's playlists into the native playlist tables,
 /// read-only: each successful network scan re-creates, updates, reorders and
@@ -64,27 +76,66 @@ class SubsonicPlaylistMirror {
     if (connection.protocol != NetworkProtocol.subsonic) return false;
     final client = _storage.openSubsonic(connection);
     try {
+      // The server's list is authoritative even if the scan is cancelled
+      // halfway through mirroring: stale rows are deleted either way, so a
+      // playlist deleted on the server never lingers as an empty shell.
       final serverPlaylists = await client.playlists();
       final scope = subsonicMirroredPlaylistScope(connection.id);
+      final allRows = await _collections.loadMirroredPlaylistRows(
+        subsonicMirroredPlaylistPrefix,
+      );
       final existing = {
-        for (final row in await _collections.loadMirroredPlaylistRows(scope))
-          row.id: row,
+        for (final row in allRows)
+          if (row.id.startsWith(scope)) row.id: row,
       };
-      final stamp = DateTime.now().toIso8601String();
-      final mirroredIds = <String>{};
       var changed = false;
+
+      // Duplicates and orphans outside this connection's scope: the same
+      // server playlist mirrored under another (earlier) connection id, and
+      // mirrors of connections that no longer exist. Left alone they pile
+      // up as repeated, often empty, names in Biblioteca.
+      final serverHashes = {
+        for (final playlist in serverPlaylists)
+          _serverPlaylistHash(playlist.id),
+      };
+      Set<String>? savedConnectionIds;
+      try {
+        savedConnectionIds = {
+          for (final saved in await _storage.connections()) saved.id,
+        };
+      } catch (error, stack) {
+        _log.e('Saved Subsonic connections unavailable', error, stack);
+      }
+      final stray = [
+        for (final row in allRows)
+          if (parseSubsonicMirroredId(row.id) case final parsed?
+              when parsed.connectionId != connection.id &&
+                  (serverHashes.contains(parsed.hash) ||
+                      (savedConnectionIds != null &&
+                          !savedConnectionIds.contains(parsed.connectionId))))
+            row.id,
+      ];
+      if (stray.isNotEmpty) {
+        await _collections.deletePlaylists(stray);
+        changed = true;
+      }
+
+      final stamp = DateTime.now().toIso8601String();
+      final mirroredIds = {
+        for (final playlist in serverPlaylists)
+          subsonicMirroredPlaylistId(connection.id, playlist.id),
+      };
       var skippedSongs = 0;
       for (final playlist in serverPlaylists) {
-        if (isCancelled?.call() == true) return changed;
+        if (isCancelled?.call() == true) break;
         final mirrorId = subsonicMirroredPlaylistId(connection.id, playlist.id);
-        mirroredIds.add(mirrorId);
         try {
           final tracks = await _resolveTracks(
             connection,
             await client.playlistSongs(playlist.id),
             onSkipped: () => skippedSongs++,
           );
-          if (isCancelled?.call() == true) return changed;
+          if (isCancelled?.call() == true) break;
           final previous = existing[mirrorId];
           final name = playlist.name.trim();
           await _collections.replaceMirroredPlaylist(
