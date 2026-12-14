@@ -26,7 +26,14 @@ if [[ "$PLATFORM" == "android" ]]; then
 fi
 
 cd "$RUST_BACKEND_DIR"
-export CARGO_TARGET_DIR="$RUST_BACKEND_DIR/target"
+# Cargo is a native Windows binary under Git Bash, so it cannot consume the
+# POSIX paths reported by pwd.
+if command -v cygpath >/dev/null 2>&1; then
+  CARGO_TARGET_DIR="$(cygpath -w "$RUST_BACKEND_DIR/target")"
+else
+  CARGO_TARGET_DIR="$RUST_BACKEND_DIR/target"
+fi
+export CARGO_TARGET_DIR
 # Trim unused subsystems from the bundled SQLite on every platform, while
 # preserving FTS5/trigram, JSON1, WAL, and triggers.
 BUNDLED_SQLITE_FLAGS="-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_UTF16 -DSQLITE_OMIT_GET_TABLE -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_COMPLETE -DSQLITE_OMIT_TCL_VARIABLE"
@@ -114,12 +121,22 @@ case "$(uname -s)" in
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
     ;;
   Linux) HOST_LIBRARY="$CARGO_TARGET_DIR/release/libmornye_mobile.so" ;;
-  *) echo "Error: use macOS or Linux for this build script." >&2; exit 1 ;;
+  MINGW*|MSYS*|CYGWIN*)
+    HOST_LIBRARY="$CARGO_TARGET_DIR/release/mornye_mobile.dll"
+    # Match the desktop helper: ring's C flags must be MSVC-style on Windows.
+    HOST_CFLAGS="${CFLAGS:-} /Gy /Gw"
+    ;;
+  *) echo "Error: use macOS, Linux, or Git Bash on Windows for this build script." >&2; exit 1 ;;
 esac
 
 # Build separately from bindgen so CLI and cargo-metadata features are not
 # enabled in the shipped library through Cargo's workspace feature unification.
-cargo build --locked --release -p mornye-mobile
+# Keep the MSVC flags scoped to the host build so Android's clang never sees them.
+if [[ -n "${HOST_CFLAGS:-}" ]]; then
+  CFLAGS="$HOST_CFLAGS" cargo build --locked --release -p mornye-mobile
+else
+  cargo build --locked --release -p mornye-mobile
+fi
 # Bindgen discovers each crate's uniffi.toml through Cargo metadata.
 for language in kotlin swift; do
   cargo run --locked -p mornye-bindgen -- generate \
@@ -137,9 +154,29 @@ if [[ "$PLATFORM" == "android" ]]; then
   case "$(uname -s)" in
     Darwin) NDK_HOST="darwin-x86_64" ;;
     Linux) NDK_HOST="linux-x86_64" ;;
+    MINGW*|MSYS*|CYGWIN*) NDK_HOST="windows-x86_64" ;;
+    *) echo "Error: unsupported host platform for the Android NDK." >&2; exit 1 ;;
   esac
   NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$NDK_HOST/bin"
   NDK_SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$NDK_HOST/sysroot"
+  if [[ "$NDK_HOST" == "windows-x86_64" ]]; then
+    # Cargo must invoke clang.exe directly; the extensionless NDK wrappers are
+    # MSYS shell scripts. Add --target when linking below. cc-rs rewrites the
+    # CC wrapper itself, but rustc does not.
+    NDK_LINKER="$NDK_BIN/clang.exe"
+    NDK_AR="$NDK_BIN/llvm-ar.exe"
+    # libclang.dll loaded directly has no InstalledDir, so bindgen does not see
+    # clang's builtin headers (stdbool.h). Resolve the resource directory from
+    # the real clang executable and pass it explicitly.
+    NDK_LINKER_POSIX="$(cygpath -u "$NDK_LINKER")"
+    NDK_CLANG_RESOURCE_DIR="$("$NDK_LINKER_POSIX" --print-resource-dir)"
+    BINDGEN_RESOURCE_ARG=" -resource-dir=\"$NDK_CLANG_RESOURCE_DIR\""
+    export LIBCLANG_PATH="$NDK_BIN"
+  else
+    NDK_LINKER=""
+    NDK_AR="$NDK_BIN/llvm-ar"
+    BINDGEN_RESOURCE_ARG=""
+  fi
 
   ANDROID_TARGETS=()
   ANDROID_LINKERS=()
@@ -147,22 +184,33 @@ if [[ "$PLATFORM" == "android" ]]; then
     case "$ABI" in
       arm64-v8a)
         ANDROID_TARGETS+=(aarch64-linux-android)
-        ANDROID_LINKERS+=("$NDK_BIN/aarch64-linux-android24-clang")
+        if [[ -n "$NDK_LINKER" ]]; then
+          ANDROID_LINKERS+=("$NDK_LINKER")
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_LINKER"
+        else
+          ANDROID_LINKERS+=("$NDK_BIN/aarch64-linux-android24-clang")
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+        fi
         # QuickJS is compiled C. Configure cc-rs and libclang for the same
         # target/API as Rust; the host SDK cannot supply Android headers or
-        # ABI layouts.
-        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
-        export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
-        export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
-        export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=\"$NDK_SYSROOT\" --target=aarch64-linux-android24"
+        # ABI layouts. cc-rs recognizes the versioned wrapper name on Windows
+        # and rewrites it to clang.exe + --target itself.
+        export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+        export AR_aarch64_linux_android="$NDK_AR"
+        export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=\"$NDK_SYSROOT\" --target=aarch64-linux-android24$BINDGEN_RESOURCE_ARG"
         ;;
       armeabi-v7a)
         ANDROID_TARGETS+=(armv7-linux-androideabi)
-        ANDROID_LINKERS+=("$NDK_BIN/armv7a-linux-androideabi24-clang")
-        export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi24-clang"
-        export CC_armv7_linux_androideabi="$CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER"
-        export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
-        export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--sysroot=\"$NDK_SYSROOT\" --target=armv7a-linux-androideabi24"
+        if [[ -n "$NDK_LINKER" ]]; then
+          ANDROID_LINKERS+=("$NDK_LINKER")
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_LINKER"
+        else
+          ANDROID_LINKERS+=("$NDK_BIN/armv7a-linux-androideabi24-clang")
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi24-clang"
+        fi
+        export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang"
+        export AR_armv7_linux_androideabi="$NDK_AR"
+        export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--sysroot=\"$NDK_SYSROOT\" --target=armv7a-linux-androideabi24$BINDGEN_RESOURCE_ARG"
         ;;
     esac
   done
@@ -182,10 +230,17 @@ if [[ "$PLATFORM" == "android" ]]; then
   # and fold identical functions whose addresses are not significant.
   # Keep APS2 rather than RELR, which requires API 28; our minimum is API 24.
   for target in "${ANDROID_TARGETS[@]}"; do
-    cargo rustc --locked --release -p mornye-mobile --lib --target "$target" -- \
-      -C link-arg=-Wl,-z,max-page-size=16384 \
-      -C link-arg=-Wl,--pack-dyn-relocs=android \
-      -C link-arg=-Wl,--icf=safe
+    CARGO_ARGS=(rustc --locked --release -p mornye-mobile --lib --target "$target" --
+      -C link-arg=-Wl,-z,max-page-size=16384
+      -C link-arg=-Wl,--pack-dyn-relocs=android
+      -C link-arg=-Wl,--icf=safe)
+    if [[ "$NDK_HOST" == "windows-x86_64" ]]; then
+      case "$target" in
+        aarch64-linux-android) CARGO_ARGS+=(-C link-arg=--target=aarch64-linux-android24) ;;
+        armv7-linux-androideabi) CARGO_ARGS+=(-C link-arg=--target=armv7a-linux-androideabi24) ;;
+      esac
+    fi
+    cargo "${CARGO_ARGS[@]}"
     case "$target" in
       aarch64-linux-android) ABI="arm64-v8a" ;;
       armv7-linux-androideabi) ABI="armeabi-v7a" ;;

@@ -980,6 +980,97 @@ class LibraryCollectionsDatabase {
     await deleteDatabasePlaylists(await database, playlistIds);
   }
 
+  /// The playlists whose id starts with [idPrefix] (a Subsonic mirror scope),
+  /// with the stored cover path and stamps the mirror preserves.
+  Future<
+    List<
+      ({
+        String id,
+        String name,
+        String? coverImagePath,
+        String createdAt,
+        String updatedAt,
+      })
+    >
+  >
+  loadMirroredPlaylistRows(String idPrefix) async {
+    final rows = await (await database).rawQuery(
+      'SELECT id, name, cover_image_path, created_at, updated_at '
+      'FROM $_tablePlaylists WHERE substr(id, 1, ?) = ? ORDER BY rowid',
+      [idPrefix.length, idPrefix],
+    );
+    return [
+      for (final row in rows)
+        (
+          id: row['id'] as String,
+          name: row['name'] as String? ?? '',
+          coverImagePath: row['cover_image_path'] as String?,
+          createdAt: row['created_at'] as String? ?? '',
+          updatedAt: row['updated_at'] as String? ?? '',
+        ),
+    ];
+  }
+
+  /// Replaces a mirrored playlist and all its tracks in one transaction, so
+  /// a failed rescan never leaves a half-written server playlist behind.
+  /// [tracks] rows carry `track_key`, `track_json` and `added_at`; the batch
+  /// shares one `added_at` stamp, so insertion order is the playlist order.
+  Future<void> replaceMirroredPlaylist({
+    required String id,
+    required String name,
+    required String createdAt,
+    required String updatedAt,
+    String? coverImagePath,
+    required List<Map<String, String>> tracks,
+  }) async {
+    final db = await database;
+    await sqlite.transactionWithBusyRetry(db, (txn) async {
+      // No UPSERT: the Link sync triggers record INSERT and UPDATE apart,
+      // and the oldest supported SQLite has no upsert syntax anyway.
+      final existing = await txn.rawQuery(
+        'SELECT 1 FROM $_tablePlaylists WHERE id = ? LIMIT 1',
+        [id],
+      );
+      final values = {
+        'name': name,
+        'cover_image_path': coverImagePath,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+      };
+      if (existing.isEmpty) {
+        await txn.insert(_tablePlaylists, {'id': id, ...values});
+      } else {
+        await txn.update(
+          _tablePlaylists,
+          values,
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+      await txn.delete(
+        _tablePlaylistTracks,
+        where: 'playlist_id = ?',
+        whereArgs: [id],
+      );
+      var batch = txn.batch();
+      var pending = 0;
+      for (final track in tracks) {
+        batch.insert(_tablePlaylistTracks, {
+          'playlist_id': id,
+          'track_key': track['track_key'],
+          'track_json': track['track_json'],
+          'added_at': track['added_at'],
+        });
+        if (++pending == 128) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
   /// Delete selected parents together; the owner's foreign-key cascade removes
   /// their track memberships without loading track metadata into Dart.
   static Future<void> deleteDatabasePlaylists(

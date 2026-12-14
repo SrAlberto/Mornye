@@ -70,6 +70,10 @@ class SubsonicFixture {
   /// lacks the songLyrics extension.
   Map<String, dynamic>? lyricsList;
   List<Map<String, dynamic>>? openSubsonicExtensions;
+
+  /// Playlists as the server sends them (`entry` songs included), answered
+  /// by getPlaylists and getPlaylist (matched by `id`).
+  List<Map<String, dynamic>> playlists = [];
   final song = <String, dynamic>{
     'id': 'song / 日本語?&',
     'title': 'A song',
@@ -260,6 +264,15 @@ class SubsonicFixture {
             },
           },
           'getSong' => {'song': song},
+          'getPlaylists' => {
+            'playlists': {'playlist': playlists},
+          },
+          'getPlaylist' => {
+            'playlist': playlists.firstWhere(
+              (playlist) => playlist['id'] == query['id'],
+              orElse: () => {'id': query['id']},
+            ),
+          },
           'getLyricsBySongId' when lyricsList != null => {
             'lyricsList': lyricsList,
           },

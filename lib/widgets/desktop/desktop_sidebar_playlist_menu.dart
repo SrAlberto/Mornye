@@ -27,6 +27,8 @@ void showSidebarPlaylistMenu(
   required VoidCallback onDeleted,
 }) {
   final l10n = context.l10n;
+  // A server mirror is read-only: play, open and pin stay.
+  final mirrored = isSubsonicMirroredPlaylist(playlist.id);
   final root = Navigator.of(context, rootNavigator: true).context;
   final collections = ref.read(libraryCollectionsProvider.notifier);
 
@@ -94,53 +96,55 @@ void showSidebarPlaylistMenu(
           label: l10n.desktopMenuOpen,
           onSelected: onOpen,
         ),
-        ContextMenuAction(
-          icon: Icons.edit_outlined,
-          label: l10n.collectionRenamePlaylist,
-          onSelected: () async {
-            final name = await promptPlaylistName(
-              root,
-              title: l10n.collectionRenamePlaylist,
-              confirmLabel: l10n.dialogSave,
-              initialName: playlist.name,
-            );
-            final trimmed = name?.trim() ?? '';
-            if (trimmed.isEmpty) return;
-            await collections.renamePlaylist(playlist.id, trimmed);
-          },
-        ),
+        if (!mirrored)
+          ContextMenuAction(
+            icon: Icons.edit_outlined,
+            label: l10n.collectionRenamePlaylist,
+            onSelected: () async {
+              final name = await promptPlaylistName(
+                root,
+                title: l10n.collectionRenamePlaylist,
+                confirmLabel: l10n.dialogSave,
+                initialName: playlist.name,
+              );
+              final trimmed = name?.trim() ?? '';
+              if (trimmed.isEmpty) return;
+              await collections.renamePlaylist(playlist.id, trimmed);
+            },
+          ),
         homePinMenuAction(
           root,
           ref,
           HomePin.playlist(id: playlist.id, name: playlist.name),
         ),
       ],
-      [
-        ContextMenuAction(
-          icon: Icons.delete_outline,
-          label: l10n.collectionDeletePlaylist,
-          destructive: true,
-          onSelected: () async {
-            final confirmed = await showAppConfirmDialog(
-              root,
-              title: l10n.collectionDeletePlaylist,
-              message: l10n.collectionDeletePlaylistsMessage(1),
-              confirmLabel: l10n.dialogDelete,
-              destructive: true,
-              cancelIsDefault: true,
-              errorConfirm: true,
-            );
-            if (!confirmed) return;
-            await collections.deletePlaylists([playlist.id]);
-            onDeleted();
-            if (!root.mounted) return;
-            showAppSnackBar(
-              root,
-              content: Text(l10n.collectionPlaylistsDeleted(1)),
-            );
-          },
-        ),
-      ],
+      if (!mirrored)
+        [
+          ContextMenuAction(
+            icon: Icons.delete_outline,
+            label: l10n.collectionDeletePlaylist,
+            destructive: true,
+            onSelected: () async {
+              final confirmed = await showAppConfirmDialog(
+                root,
+                title: l10n.collectionDeletePlaylist,
+                message: l10n.collectionDeletePlaylistsMessage(1),
+                confirmLabel: l10n.dialogDelete,
+                destructive: true,
+                cancelIsDefault: true,
+                errorConfirm: true,
+              );
+              if (!confirmed) return;
+              await collections.deletePlaylists([playlist.id]);
+              onDeleted();
+              if (!root.mounted) return;
+              showAppSnackBar(
+                root,
+                content: Text(l10n.collectionPlaylistsDeleted(1)),
+              );
+            },
+          ),
+        ],
     ],
   );
 }

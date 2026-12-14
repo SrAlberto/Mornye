@@ -74,6 +74,35 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
     }
   }
 
+  /// After a committed `network://` scan of a Subsonic connection, mirror
+  /// the server's playlists into the native playlists and reload the
+  /// collections once. Other sources have nothing to mirror.
+  Future<void> _mirrorSubsonicPlaylists(
+    String folderPath, {
+    required bool forceFullScan,
+  }) async {
+    if (!folderPath.startsWith('network://')) return;
+    final host = Uri.tryParse(folderPath)?.host;
+    if (host == null || host.isEmpty) return;
+    try {
+      final connection = await _networkStorage.connection(host);
+      if (connection.protocol != NetworkProtocol.subsonic) return;
+      final changed = await SubsonicPlaylistMirror(storage: _networkStorage)
+          .mirror(
+            connection,
+            refreshCovers: forceFullScan,
+            isCancelled: () => _scanCancelRequested || !ref.mounted,
+          );
+      if (changed && ref.mounted) {
+        await ref
+            .read(libraryCollectionsProvider.notifier)
+            .reloadFromDatabase();
+      }
+    } catch (error, stack) {
+      _log.e('Subsonic playlist mirror failed after scan', error, stack);
+    }
+  }
+
   Future<({int inserted, int skipped})?> _replaceFromFullScanStream({
     required String sourceId,
     required String folderPath,
@@ -340,6 +369,14 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
             ..clear()
             ..clearLiveImages();
         }
+
+        // The scan committed its rows, so a Subsonic source's playlists can
+        // now resolve against them. A mirror failure never fails the scan.
+        await _mirrorSubsonicPlaylists(
+          effectiveFolderPath,
+          forceFullScan: forceFullScan,
+        );
+        if (!ref.mounted || _scanCancelRequested) return;
 
         await _finishScan(
           sourceId: activeSourceId,

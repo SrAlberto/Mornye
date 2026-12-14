@@ -126,6 +126,49 @@ List<Map<String, dynamic>> _subsonicList(Object? value) {
 String _subsonicText(Map<String, dynamic> value, String key) =>
     value[key] is String ? value[key] as String : '';
 
+/// A Subsonic playlist as `getPlaylists` and `getPlaylist` describe it.
+class SubsonicPlaylist {
+  SubsonicPlaylist(Map<String, dynamic> data) : data = Map.unmodifiable(data) {
+    if (id.isEmpty || id.length > 4096) {
+      throw const HttpException('Invalid Subsonic playlist');
+    }
+  }
+
+  final Map<String, dynamic> data;
+  String get id => _subsonicText(data, 'id');
+  String get name => _subsonicText(data, 'name');
+  String get owner => _subsonicText(data, 'owner');
+  String get comment => _subsonicText(data, 'comment');
+  String get coverId => _subsonicText(data, 'coverArt');
+  int get songCount => (data['songCount'] as num?)?.toInt() ?? 0;
+  int get duration => (data['duration'] as num?)?.toInt() ?? 0;
+  DateTime? get created => _subsonicTimestamp(data['created']);
+  DateTime? get changed => _subsonicTimestamp(data['changed']);
+
+  /// The `entry` songs of a `getPlaylist` reply, without videos.
+  List<SubsonicSong> get songs => [
+    for (final song in [
+      ..._subsonicList(data['entry']),
+      ..._subsonicList(data['song']),
+    ])
+      if (song['isVideo'] != true) SubsonicSong(song),
+  ];
+}
+
+DateTime? _subsonicTimestamp(Object? value) {
+  if (value is num) {
+    final millis = value.toInt();
+    return DateTime.fromMillisecondsSinceEpoch(
+      millis < 100000000000 ? millis * 1000 : millis,
+      isUtc: true,
+    );
+  }
+  if (value is String) {
+    return DateTime.tryParse(value)?.toUtc();
+  }
+  return null;
+}
+
 class SubsonicSong {
   SubsonicSong(Map<String, dynamic> data) : data = Map.unmodifiable(data) {
     if (id.isEmpty || id.length > 4096 || data['isDir'] == true) {
@@ -387,6 +430,19 @@ class SubsonicClient {
   Future<List<SubsonicSong>> _songs(String albumId) async => _subsonicList(
     _subsonicMap((await request('getAlbum', {'id': albumId}))['album'])['song'],
   ).where((song) => song['isVideo'] != true).map(SubsonicSong.new).toList();
+
+  /// Every playlist visible to the signed-in user, in the server's order.
+  Future<List<SubsonicPlaylist>> playlists() async => [
+    for (final playlist in _subsonicList(
+      _subsonicMap((await request('getPlaylists'))['playlists'])['playlist'],
+    ))
+      SubsonicPlaylist(playlist),
+  ];
+
+  /// The songs of the playlist [id] in the server's order.
+  Future<List<SubsonicSong>> playlistSongs(String id) async => SubsonicPlaylist(
+    _subsonicMap((await request('getPlaylist', {'id': id}))['playlist']),
+  ).songs;
 
   Future<List<NetworkEntry>> search(String query) async {
     final result = _subsonicMap(
@@ -780,12 +836,18 @@ class SubsonicClient {
     SubsonicSong song,
     Directory directory, {
     bool refresh = false,
+  }) => cachedCoverId(song.coverId, directory, refresh: refresh);
+
+  /// The cached artwork file of a Subsonic `coverArt` id (a song's album art
+  /// or a playlist's own cover), fetching it when stale.
+  Future<String?> cachedCoverId(
+    String coverId,
+    Directory directory, {
+    bool refresh = false,
   }) async {
-    if (song.coverId.isEmpty) return null;
+    if (coverId.isEmpty) return null;
     await directory.create(recursive: true);
-    final hash = sha256.convert(
-      utf8.encode('${connection.id}/${song.coverId}'),
-    );
+    final hash = sha256.convert(utf8.encode('${connection.id}/$coverId'));
     final base = File('${directory.path}/subsonic_$hash.image');
     final current = File('${base.path}.current');
     var target = base;
@@ -817,7 +879,7 @@ class SubsonicClient {
           ? await _storedEtag(target, stat.size)
           : null;
       final fetched = await _protectTransport(
-        () => _saveCover(song, staged, etag: etag),
+        () => _saveCover(coverId, staged, etag: etag),
       );
       if (fetched.unchanged ||
           (published && await _sameBytes(staged, target))) {
@@ -961,20 +1023,20 @@ class SubsonicClient {
     }
   }
 
-  /// Saves the artwork of [song] to [output] and returns the ETag the server
-  /// sent with it. With [etag], a server that still has that image answers
-  /// 304 instead and nothing is written ([unchanged]).
+  /// Saves the artwork of [coverId] to [output] and returns the ETag the
+  /// server sent with it. With [etag], a server that still has that image
+  /// answers 304 instead and nothing is written ([unchanged]).
   Future<({bool unchanged, String? etag, int size})> _saveCover(
-    SubsonicSong song,
+    String coverId,
     File output, {
     String? etag,
   }) async {
-    if (song.coverPath == null) return (unchanged: false, etag: null, size: 0);
+    if (coverId.isEmpty) return (unchanged: false, etag: null, size: 0);
     final response = await _storage._request(
       _http,
       connection,
       'GET',
-      _subsonicMediaTarget(connection, song.coverPath!),
+      _subsonicMediaTarget(connection, subsonicCoverPath(coverId)),
       headers: {HttpHeaders.ifNoneMatchHeader: ?etag},
     );
     if (etag != null && response.statusCode == 304) {

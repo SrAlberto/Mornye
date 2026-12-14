@@ -121,6 +121,12 @@ class _LibraryTracksFolderScreenState
   CollectionTrackSort? _sortedBy;
   List<CollectionTrackEntry> _sorted = const [];
 
+  /// A playlist mirrored from a Subsonic server: the server owns its name,
+  /// cover, order and songs, so no edit action is offered for it.
+  bool get _isMirroredPlaylist =>
+      widget.mode == LibraryTracksFolderMode.playlist &&
+      isSubsonicMirroredPlaylist(widget.playlistId ?? '');
+
   String get _sortKey => switch (widget.mode) {
     LibraryTracksFolderMode.wishlist => 'wishlist',
     LibraryTracksFolderMode.loved => 'loved',
@@ -150,6 +156,7 @@ class _LibraryTracksFolderScreenState
       false;
 
   void _editOrder(List<CollectionTrackEntry> entries) {
+    if (_isMirroredPlaylist) return;
     exitSelectionMode();
     setState(() {
       _orderDraft = [...entries];
@@ -310,6 +317,7 @@ class _LibraryTracksFolderScreenState
   }
 
   Future<void> _removeSelected(List<CollectionTrackEntry> entries) async {
+    if (_isMirroredPlaylist) return;
     final keysToRemove = selectedIds.toSet();
     if (keysToRemove.isEmpty) return;
 
@@ -676,7 +684,9 @@ class _LibraryTracksFolderScreenState
             : isSelectionMode
             ? exitSelectionMode
             : null,
-        onDelete: isSelectionMode ? () => _removeSelected(entries) : null,
+        onDelete: isSelectionMode && !_isMirroredPlaylist
+            ? () => _removeSelected(entries)
+            : null,
         onActivate: () {
           if (_editingOrder) return;
           final index = entries.indexWhere(
@@ -898,13 +908,14 @@ class _LibraryTracksFolderScreenState
               if (selectedIds.contains(entry.key)) entry.track,
           ], onDone: exitSelectionMode),
         [
-          ContextMenuAction(
-            icon: Icons.remove_circle_outline,
-            label:
-                '${isPlaylist ? l10n.collectionRemoveFromPlaylist : l10n.collectionRemoveFromFolder} ($count)',
-            destructive: true,
-            onSelected: () => _removeSelected(entries),
-          ),
+          if (!_isMirroredPlaylist)
+            ContextMenuAction(
+              icon: Icons.remove_circle_outline,
+              label:
+                  '${isPlaylist ? l10n.collectionRemoveFromPlaylist : l10n.collectionRemoveFromFolder} ($count)',
+              destructive: true,
+              onSelected: () => _removeSelected(entries),
+            ),
           if (localCount > 0)
             ContextMenuAction(
               icon: Icons.delete_outline,
@@ -997,19 +1008,20 @@ class _LibraryTracksFolderScreenState
             ),
             // Removing entries keeps the files, so it stays a plain action.
             // Desktop keeps file deletion a toolbar button beside it, as in
-            // the Library selection bar.
-            SelectionActionButton(
-              onPressed: selectedCount > 0
-                  ? () => _removeSelected(entries)
-                  : null,
-              icon: Icons.remove_circle_outline,
-              colorScheme: colorScheme,
-              label: selectedCount > 0
-                  ? '${widget.mode == LibraryTracksFolderMode.playlist ? context.l10n.collectionRemoveFromPlaylist : context.l10n.collectionRemoveFromFolder} ($selectedCount)'
-                  : widget.mode == LibraryTracksFolderMode.playlist
-                  ? context.l10n.collectionRemoveFromPlaylist
-                  : context.l10n.collectionRemoveFromFolder,
-            ),
+            // the Library selection bar. A server mirror keeps its songs.
+            if (!_isMirroredPlaylist)
+              SelectionActionButton(
+                onPressed: selectedCount > 0
+                    ? () => _removeSelected(entries)
+                    : null,
+                icon: Icons.remove_circle_outline,
+                colorScheme: colorScheme,
+                label: selectedCount > 0
+                    ? '${widget.mode == LibraryTracksFolderMode.playlist ? context.l10n.collectionRemoveFromPlaylist : context.l10n.collectionRemoveFromFolder} ($selectedCount)'
+                    : widget.mode == LibraryTracksFolderMode.playlist
+                    ? context.l10n.collectionRemoveFromPlaylist
+                    : context.l10n.collectionRemoveFromFolder,
+              ),
             if (isDesktopPlatform && localCount > 0)
               SelectionActionButton(
                 icon: Icons.delete_outline,
@@ -1036,6 +1048,7 @@ class _LibraryTracksFolderScreenState
   }
 
   Future<void> _pickCoverImage() async {
+    if (_isMirroredPlaylist) return;
     final playlistId = widget.playlistId;
     if (playlistId == null) return;
 
@@ -1078,6 +1091,7 @@ class _LibraryTracksFolderScreenState
   }
 
   Future<void> _removeCoverImage() async {
+    if (_isMirroredPlaylist) return;
     final playlistId = widget.playlistId;
     if (playlistId == null) return;
 
@@ -1430,13 +1444,13 @@ class _LibraryTracksFolderScreenState
       ],
       if (linkTransfers) desktopLinkTransferTrackActions(context, ref, tracks),
       [
-        if (entries.length > 1)
+        if (entries.length > 1 && !_isMirroredPlaylist)
           ContextMenuAction(
             icon: Icons.swap_vert,
             label: context.l10n.playlistEditOrder,
             onSelected: () => _editOrder(_savedEntries),
           ),
-        if (isPlaylistMode) ...[
+        if (isPlaylistMode && !_isMirroredPlaylist) ...[
           ContextMenuAction(
             icon: Icons.edit_outlined,
             label: context.l10n.collectionRenamePlaylist,
@@ -1455,7 +1469,7 @@ class _LibraryTracksFolderScreenState
         if (_homePin(title, playlist) case final pin?)
           homePinMenuAction(context, ref, pin),
       ],
-      if (isPlaylistMode && hasCustomCover)
+      if (isPlaylistMode && hasCustomCover && !_isMirroredPlaylist)
         [
           ContextMenuAction(
             icon: Icons.delete_outline,

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:mornye/models/library_scan_failure.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/library_album_artwork_provider.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/cover_store.dart';
 import 'package:mornye/services/library_cleanup.dart';
@@ -18,6 +19,7 @@ import 'package:mornye/services/network_library_scanner.dart';
 import 'package:mornye/services/network_storage_service.dart';
 import 'package:mornye/services/notification_service.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/subsonic_playlist_mirror.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/file_access.dart';
 import 'package:mornye/utils/local_library_scan_prefs.dart';
@@ -548,6 +550,25 @@ class LocalLibraryNotifier extends Notifier<LocalLibraryState> {
       await _db.updateSourceState(source.id, available: false);
       if (!ref.mounted) return;
     }
+    // The connection is gone, so its mirrored playlists leave Biblioteca
+    // with it (they are read-only and could never be deleted by hand).
+    try {
+      final collections = LibraryCollectionsDatabase.instance;
+      final stale = await collections.loadMirroredPlaylistRows(
+        subsonicMirroredPlaylistScope(connectionId),
+      );
+      if (stale.isNotEmpty) {
+        await collections.deletePlaylists([for (final row in stale) row.id]);
+        if (ref.mounted) {
+          await ref
+              .read(libraryCollectionsProvider.notifier)
+              .reloadFromDatabase();
+        }
+      }
+    } catch (e, stack) {
+      _log.e('Removing mirrored playlists failed', e, stack);
+    }
+    if (!ref.mounted) return;
     await _refreshSummaryFromStorage();
   }
 

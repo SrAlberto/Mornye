@@ -125,7 +125,9 @@ class _PlaylistPickerSheetContentState
     final effectiveDisabledIds = <String>{
       ..._committedPlaylistIds,
       for (final playlist in playlists)
-        if (playlist.containsAllRequestedTracks) playlist.id,
+        if (playlist.containsAllRequestedTracks ||
+            isSubsonicMirroredPlaylist(playlist.id))
+          playlist.id,
     };
     final idsToAdd = _selectedPlaylistIds.difference(effectiveDisabledIds);
     final playlistNamesById = {
@@ -327,7 +329,12 @@ class _PlaylistPickerSheetContentState
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 320),
               child: playlistSummariesValue.when(
-                data: (playlists) {
+                data: (allPlaylists) {
+                  // A server mirror is read-only; it cannot take new songs.
+                  final playlists = [
+                    for (final playlist in allPlaylists)
+                      if (!isSubsonicMirroredPlaylist(playlist.id)) playlist,
+                  ];
                   if (playlists.isEmpty) {
                     return Padding(
                       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),

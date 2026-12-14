@@ -454,7 +454,12 @@ extension _QueueTabSelectionActions on _QueueTabState {
   }
 
   Future<void> _deleteSelectedPlaylists(BuildContext context) async {
-    final count = _selectedPlaylistIds.length;
+    // Server mirrors are read-only; they leave with their connection instead.
+    final deletableIds = _selectedPlaylistIds
+        .where((id) => !isSubsonicMirroredPlaylist(id))
+        .toSet();
+    if (deletableIds.isEmpty) return;
+    final count = deletableIds.length;
     final confirmed = await showAppConfirmDialog(
       context,
       title: context.l10n.collectionDeletePlaylist,
@@ -470,7 +475,7 @@ extension _QueueTabSelectionActions on _QueueTabState {
     if (!confirmed || !context.mounted) return;
 
     final notifier = ref.read(libraryCollectionsProvider.notifier);
-    await notifier.deletePlaylists(_selectedPlaylistIds);
+    await notifier.deletePlaylists(deletableIds);
 
     if (!context.mounted) return;
     _exitPlaylistSelectionMode();
@@ -487,6 +492,9 @@ extension _QueueTabSelectionActions on _QueueTabState {
     double bottomPadding,
   ) {
     final selectedCount = _selectedPlaylistIds.length;
+    final deletableCount = _selectedPlaylistIds
+        .where((id) => !isSubsonicMirroredPlaylist(id))
+        .length;
     final allSelected =
         selectedCount == playlists.length && playlists.isNotEmpty;
 
@@ -539,15 +547,15 @@ extension _QueueTabSelectionActions on _QueueTabState {
         SizedBox(
           width: double.infinity,
           child: ExpressiveButton(
-            onPressed: selectedCount > 0
+            onPressed: deletableCount > 0
                 ? () => _deleteSelectedPlaylists(context)
                 : null,
             icon: const Icon(Icons.delete_outline),
             style: FilledButton.styleFrom(
-              backgroundColor: selectedCount > 0
+              backgroundColor: deletableCount > 0
                   ? colorScheme.error
                   : colorScheme.surfaceContainerHighest,
-              foregroundColor: selectedCount > 0
+              foregroundColor: deletableCount > 0
                   ? colorScheme.onError
                   : colorScheme.onSurfaceVariant,
               padding: EdgeInsets.symmetric(
@@ -558,8 +566,8 @@ extension _QueueTabSelectionActions on _QueueTabState {
               ),
             ),
             child: Text(
-              selectedCount > 0
-                  ? context.l10n.selectionDeletePlaylistsCount(selectedCount)
+              deletableCount > 0
+                  ? context.l10n.selectionDeletePlaylistsCount(deletableCount)
                   : context.l10n.selectionSelectPlaylistsToDelete,
             ),
           ),

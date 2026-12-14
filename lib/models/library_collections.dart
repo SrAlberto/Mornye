@@ -5,6 +5,14 @@ import 'package:mornye/models/track.dart';
 
 enum LibraryTracksFolderMode { wishlist, loved, playlist }
 
+/// Playlist ids with this prefix are read-only mirrors of a Subsonic
+/// server's playlists (see `SubsonicPlaylistMirror`): the server owns the
+/// name, cover, order and membership, so the app never edits them.
+const subsonicMirroredPlaylistPrefix = 'subsonic:';
+
+bool isSubsonicMirroredPlaylist(String playlistId) =>
+    playlistId.startsWith(subsonicMirroredPlaylistPrefix);
+
 /// Shared identity for catalog, downloaded, and local playlist entries.
 String libraryTrackCollectionKey({
   required String id,

@@ -39,6 +39,49 @@ void main() {
   });
 
   test(
+    'playlists and their songs parse, in server order, without videos',
+    () async {
+      server.playlists = [
+        {
+          'id': 'pl / 1',
+          'name': 'Favourites',
+          'owner': 'listener',
+          'comment': 'Best ones',
+          'coverArt': 'playlist-cover',
+          'songCount': 3,
+          'duration': 601,
+          'created': '2026-01-01T10:00:00Z',
+          'changed': '2026-02-02T11:30:00Z',
+          'entry': [
+            {...server.song, 'id': 's2', 'title': 'Second'},
+            {...server.song, 'id': 'video', 'isVideo': true},
+            {...server.song, 'id': 's1', 'title': 'First'},
+          ],
+        },
+        {'id': 'pl2', 'name': 'Empty', 'songCount': 0, 'entry': <Object?>[]},
+      ];
+      final client = storage.openSubsonic(server.connection());
+      addTearDown(client.close);
+
+      final playlists = await client.playlists();
+      expect(playlists.map((p) => p.id), ['pl / 1', 'pl2']);
+      final first = playlists.first;
+      expect(first.name, 'Favourites');
+      expect(first.owner, 'listener');
+      expect(first.comment, 'Best ones');
+      expect(first.coverId, 'playlist-cover');
+      expect(first.songCount, 3);
+      expect(first.duration, 601);
+      expect(first.created, DateTime.utc(2026, 1, 1, 10));
+      expect(first.changed, DateTime.utc(2026, 2, 2, 11, 30));
+
+      final songs = await client.playlistSongs('pl / 1');
+      expect(songs.map((s) => s.id), ['s2', 's1']);
+      expect(await client.playlistSongs('pl2'), isEmpty);
+    },
+  );
+
+  test(
     'forced artwork refresh changes the decoded image key and survives reconnect',
     () async {
       final client = storage.openSubsonic(server.connection());

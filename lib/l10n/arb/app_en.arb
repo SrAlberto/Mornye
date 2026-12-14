@@ -5861,6 +5861,10 @@
   "@collectionRenamePlaylist": {
     "description": "Action to rename playlist"
   },
+  "collectionFromServer": "From server",
+  "@collectionFromServer": {
+    "description": "Badge on a playlist mirrored from a Subsonic server; read-only"
+  },
   "collectionDeletePlaylist": "Delete playlist",
   "@collectionDeletePlaylist": {
     "description": "Action to delete playlist"

@@ -7,16 +7,30 @@ output=$1
 ndk=$2
 media3=$3
 shift 3
+# Gradle passes Windows paths; MSYS tools cannot use them directly.
+if command -v cygpath >/dev/null 2>&1; then
+    output=$(cygpath -u "$output")
+    ndk=$(cygpath -u "$ndk")
+fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
 work="$output/work"
 java="$output/java/androidx/media3/decoder/ffmpeg"
 mkdir -p "$work" "$java"
 
+sha256() {
+    # Git Bash keeps shasum in core_perl, which a non-login shell misses.
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
 fetch() {
     local url=$1 dest=$2 expected=$3
-    if [[ ! -f "$dest" ]] || [[ "$(shasum -a 256 "$dest" | cut -d' ' -f1)" != "$expected" ]]; then
+    if [[ ! -f "$dest" ]] || [[ "$(sha256 "$dest")" != "$expected" ]]; then
         curl -fLsS --retry 3 "$url" -o "$dest.part"
-        [[ "$(shasum -a 256 "$dest.part" | cut -d' ' -f1)" == "$expected" ]] || {
+        [[ "$(sha256 "$dest.part")" == "$expected" ]] || {
             echo "Checksum mismatch for $url" >&2
             exit 1
         }
@@ -24,10 +38,12 @@ fetch() {
     fi
 }
 
-revision=7c650ca1dd1928c4d521fd905d52571d2e8035ae
+# ferrellsl/ffmpeg-ac4 branch ffmpeg-6.0.1 (the previous commit was removed
+# upstream, so the pinned tarball URL returned 404).
+revision=0019ba9f7ff80afffda0d5a043bd2af580b779a7
 source_dir="$work/FFmpeg-$revision"
 fetch "https://codeload.github.com/ferrellsl/ffmpeg-ac4/tar.gz/$revision" "$work/ffmpeg.tar.gz" \
-    7a8736189ca326f071db3e44f5d38eb7165b5aa41b3ffdec1fe8fb05afb4c0d8
+    ee55c6aaa1427399340a084a57cc77f46beee455d6afd7c7d0d8edf98b75a836
 mkdir -p "$source_dir"
 tar -xzf "$work/ffmpeg.tar.gz" --strip-components=1 -C "$source_dir"
 # The source archive records these shell tools as ordinary data files.

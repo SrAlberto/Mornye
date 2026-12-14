@@ -452,6 +452,8 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
 
   Future<void> renamePlaylist(String playlistId, String newName) =>
       _mutate(() async {
+        // A Subsonic mirror belongs to the server; the next scan rewrites it.
+        if (isSubsonicMirroredPlaylist(playlistId)) return;
         final trimmed = newName.trim();
         if (trimmed.isEmpty) return;
         final playlist = state.playlistById(playlistId);
@@ -473,7 +475,11 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     final selected = playlistIds.toSet();
     return _mutate(() async {
       final ids = selected
-          .where((id) => state.playlistById(id) != null)
+          .where(
+            (id) =>
+                !isSubsonicMirroredPlaylist(id) &&
+                state.playlistById(id) != null,
+          )
           .toSet();
       if (ids.isEmpty) return 0;
       await _db.deletePlaylists(ids.toList(growable: false));
@@ -491,6 +497,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
 
   Future<bool> addTrackToPlaylist(String playlistId, Track track) => _mutate(
     () async {
+      if (isSubsonicMirroredPlaylist(playlistId)) return false;
       final playlist = state.playlistById(playlistId);
       if (playlist == null) return false;
 
@@ -538,6 +545,12 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     Iterable<Track> tracks, {
     bool preserveOccurrences = false,
   }) => _mutate(() async {
+    if (isSubsonicMirroredPlaylist(playlistId)) {
+      return const PlaylistAddBatchResult(
+        addedCount: 0,
+        alreadyInPlaylistCount: 0,
+      );
+    }
     final playlist = state.playlistById(playlistId);
     if (playlist == null) {
       return const PlaylistAddBatchResult(
@@ -627,6 +640,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
   ) {
     final selected = trackKeys.toSet();
     return _mutate(() async {
+      if (isSubsonicMirroredPlaylist(playlistId)) return 0;
       var playlist = state.playlistById(playlistId);
       if (playlist == null || !selected.any(playlist.containsTrackKey)) {
         return 0;
@@ -693,6 +707,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     String playlistId,
     List<String> orderedKeys,
   ) => _mutate(() async {
+    if (isSubsonicMirroredPlaylist(playlistId)) return false;
     await ensurePlaylistLoaded(playlistId);
     if (!ref.mounted) return false;
     final playlist = state.playlistById(playlistId);
@@ -798,6 +813,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     String playlistId,
     String sourceFilePath,
   ) => _mutate(() async {
+    if (isSubsonicMirroredPlaylist(playlistId)) return;
     final playlist = state.playlistById(playlistId);
     if (playlist == null) return;
 
@@ -821,6 +837,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
   });
 
   Future<void> removePlaylistCover(String playlistId) => _mutate(() async {
+    if (isSubsonicMirroredPlaylist(playlistId)) return;
     final playlist = state.playlistById(playlistId);
     if (playlist == null || playlist.coverImagePath == null) return;
 

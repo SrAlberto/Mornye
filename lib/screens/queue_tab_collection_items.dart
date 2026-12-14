@@ -500,6 +500,8 @@ extension _QueueTabCollectionItemWidgets on _QueueTabState {
     Offset position,
   ) {
     final l10n = context.l10n;
+    // A server mirror is read-only: only open and pin stay.
+    final mirrored = isSubsonicMirroredPlaylist(playlist.id);
     final root = Navigator.of(context, rootNavigator: true).context;
     showContextMenu(
       context,
@@ -511,43 +513,45 @@ extension _QueueTabCollectionItemWidgets on _QueueTabState {
             label: l10n.desktopMenuOpen,
             onSelected: () => _openPlaylistById(playlist.id),
           ),
-          ContextMenuAction(
-            icon: Icons.edit_outlined,
-            label: l10n.collectionRenamePlaylist,
-            onSelected: () async {
-              final name = await promptPlaylistName(
-                root,
-                title: l10n.collectionRenamePlaylist,
-                confirmLabel: l10n.dialogSave,
-                initialName: playlist.name,
-              );
-              final trimmed = name?.trim() ?? '';
-              if (trimmed.isEmpty || !mounted) return;
-              await ref
-                  .read(libraryCollectionsProvider.notifier)
-                  .renamePlaylist(playlist.id, trimmed);
-            },
-          ),
+          if (!mirrored)
+            ContextMenuAction(
+              icon: Icons.edit_outlined,
+              label: l10n.collectionRenamePlaylist,
+              onSelected: () async {
+                final name = await promptPlaylistName(
+                  root,
+                  title: l10n.collectionRenamePlaylist,
+                  confirmLabel: l10n.dialogSave,
+                  initialName: playlist.name,
+                );
+                final trimmed = name?.trim() ?? '';
+                if (trimmed.isEmpty || !mounted) return;
+                await ref
+                    .read(libraryCollectionsProvider.notifier)
+                    .renamePlaylist(playlist.id, trimmed);
+              },
+            ),
           homePinMenuAction(
             context,
             ref,
             HomePin.playlist(id: playlist.id, name: playlist.name),
           ),
         ],
-        [
-          ContextMenuAction(
-            icon: Icons.delete_outline,
-            label: l10n.collectionDeletePlaylist,
-            destructive: true,
-            onSelected: () {
-              if (!_selectedPlaylistIds.contains(playlist.id)) {
-                _exitPlaylistSelectionMode();
-                _enterPlaylistSelectionMode(playlist.id);
-              }
-              _deleteSelectedPlaylists(this.context);
-            },
-          ),
-        ],
+        if (!mirrored)
+          [
+            ContextMenuAction(
+              icon: Icons.delete_outline,
+              label: l10n.collectionDeletePlaylist,
+              destructive: true,
+              onSelected: () {
+                if (!_selectedPlaylistIds.contains(playlist.id)) {
+                  _exitPlaylistSelectionMode();
+                  _enterPlaylistSelectionMode(playlist.id);
+                }
+                _deleteSelectedPlaylists(this.context);
+              },
+            ),
+          ],
       ],
     );
   }
@@ -735,7 +739,9 @@ extension _QueueTabCollectionItemWidgets on _QueueTabState {
     builder,
   ) {
     return DragTarget<UnifiedLibraryItem>(
-      onWillAcceptWithDetails: (_) => !_isPlaylistSelectionMode,
+      // A server mirror never takes dragged songs.
+      onWillAcceptWithDetails: (_) =>
+          !_isPlaylistSelectionMode && !isSubsonicMirroredPlaylist(playlist.id),
       onAcceptWithDetails: (details) {
         _onTrackDroppedOnPlaylist(
           context,
@@ -815,9 +821,9 @@ extension _QueueTabCollectionItemWidgets on _QueueTabState {
             colorScheme: colorScheme,
             coverWidget: _buildPlaylistCover(context, playlist, colorScheme),
             title: playlist.name,
-            countLabel: context.l10n.collectionPlaylistTracks(
-              playlist.trackCount,
-            ),
+            countLabel: isSubsonicMirroredPlaylist(playlist.id)
+                ? '${context.l10n.collectionPlaylistTracks(playlist.trackCount)} • ${context.l10n.collectionFromServer}'
+                : context.l10n.collectionPlaylistTracks(playlist.trackCount),
             onTap: onTap,
             onLongPress: onLongPress,
             onContextMenu: (position) =>
@@ -929,9 +935,9 @@ extension _QueueTabCollectionItemWidgets on _QueueTabState {
                 56,
               ),
               title: playlist.name,
-              subtitle: context.l10n.collectionPlaylistTracks(
-                playlist.trackCount,
-              ),
+              subtitle: isSubsonicMirroredPlaylist(playlist.id)
+                  ? '${context.l10n.collectionPlaylistTracks(playlist.trackCount)} • ${context.l10n.collectionFromServer}'
+                  : context.l10n.collectionPlaylistTracks(playlist.trackCount),
               onTap: onTap,
               onLongPress: onLongPress,
               onContextMenu: (position) =>
