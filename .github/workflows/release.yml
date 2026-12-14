@@ -61,7 +61,7 @@ jobs:
     needs: get-version
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.mobile }}
     env:
-      MORNYE_DISCORD_SDK: "1"
+      MORNYE_DISCORD_SDK: "0"
 
     steps:
       - name: Free disk space
@@ -79,10 +79,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Prepare pinned Discord SDK
-        uses: ./.github/actions/discord-sdk
-        with:
-          passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
+      # - name: Prepare pinned Discord SDK
+      #   uses: ./.github/actions/discord-sdk
+      #   with:
+      #     passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
 
       - name: Setup Java
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
@@ -162,7 +162,7 @@ jobs:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
         run: |
-          bash scripts/build_android.sh --production --target lib/main.dart \
+          bash scripts/build_android.sh --lite --target lib/main.dart \
             --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
             --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET"
           ls -la build/app/outputs/flutter-apk/
@@ -277,16 +277,16 @@ jobs:
     needs: get-version # Only depends on version, NOT android build!
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.mobile }}
     env:
-      MORNYE_DISCORD_SDK: "1"
+      MORNYE_DISCORD_SDK: "0"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Prepare pinned Discord SDK
-        uses: ./.github/actions/discord-sdk
-        with:
-          passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
+      # - name: Prepare pinned Discord SDK
+      #   uses: ./.github/actions/discord-sdk
+      #   with:
+      #     passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
 
       - name: Select Xcode 27.1
         run: |
