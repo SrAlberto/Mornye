@@ -44,7 +44,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nativeStart)(JNIEnv*, jobject) 
 #ifdef MORNYE_DISCORD_SDK
     if (!client) {
         client = std::make_unique<discordpp::Client>();
-        client->SetApplicationId(1549854098801692862ULL);
+        client->SetApplicationId(1582135597177245798ULL);
         client->SetEngineManagedAudioSession(true);
         status = 0;
     }
