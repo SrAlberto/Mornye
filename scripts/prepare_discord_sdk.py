@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 
-VERSION = "1.10.19337"
+VERSION = "1.11.25595"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = PROJECT_ROOT / ".dart_tool" / "discord-social-sdk" / VERSION
 ENCRYPTED_ARCHIVE = PROJECT_ROOT / "third_party" / "discord" / f"discord-mobile-{VERSION}.zip.gpg"
@@ -22,26 +22,26 @@ FILES = {
     "License-Notices.txt":
         "e8afa66340c225431e69768543cc34a7240f3494a9d759189fe118620ea8eebf",
     "include/discordpp.h":
-        "822e71509bf11b7155becca5fb00d215a7db7b305f357c0f3b5f6e27ff45b6ab",
+        "0596baf101d724ac370f4a0725007eb43d93a010e8070ea98d6cd8f5c3f11947",
     "lib/release/discord_partner_sdk.aar":
-        "b1b2491f1e1848c79fd6f1986d5aa1e0c8019e88a6e62c7be06b89e8e4870933",
+        "4b9214674087efeaab5a5a87a58fc92d431a1fed1bdbc2042c5bdba33f9672b2",
     f"{XCFRAMEWORK}/Info.plist":
         "bb227b40a5adb4e4a02447b46a91b7a0fe28c9d238fbb80e19b7215c7ae3f431",
 }
 for slice_name, plist, binary in (
     ("ios-arm64",
-     "41bc76fed4b9d3adb7d711e5b44848b87f775598ed24173abfd1f4a6a0656a90",
-     "8d86063b1a6c5c562b822378d34f55d335b37358e20f3425d446cc335ffae8bd"),
+     "0509774922115b21c4586ef64983274dca3a6755c3037a4b677b7a1522ea95c8",
+     "a7f2544842128f112055097797bc52e2ca0d514c7048b6a26e2c826aa74dd525"),
     ("ios-arm64-simulator",
-     "a3e162d5587897f9435e7897dbcde4d5b32c6dd445a0c8ff897157f5f340e4a1",
-     "eddc98dcb0e5614d64bef4c17476e5bb1ad53b3a7e8d6d8fc550b3abfc067f98"),
+     "944680f27e069a075a5e040d1d08f67923f84446038c95bce329d75401106800",
+     "349933ce1c7b3fc59db60152e962686379000618f6ba65b9d254e49bda53eff6"),
 ):
     framework = f"{XCFRAMEWORK}/{slice_name}/discord_partner_sdk.framework"
     FILES.update({
         f"{framework}/Info.plist": plist,
         f"{framework}/discord_partner_sdk": binary,
         f"{framework}/Headers/cdiscord.h":
-            "86ef9280ab8432493952bb974bd18c5a25d7725011393b5dba05162bcfdb3371",
+            "70b26b89ce0d7708e63ed05f9900de0f1e419fcae940884c1e01c34d0ac076a2",
         f"{framework}/Headers/discord_partner_sdk.h":
             "b049099dab197146011b3ceecc823ec25fdbbda7a37ea1584be8e472501a390b",
         f"{framework}/Headers/discordpp.h": FILES["include/discordpp.h"],

@@ -63,7 +63,7 @@ AGENTS.md
 
 # Only the pinned encrypted CI payload belongs in the checkout.
 /third_party/discord/*
-!/third_party/discord/discord-mobile-1.10.19337.zip.gpg
+!/third_party/discord/discord-mobile-1.11.25595.zip.gpg
 
 # iOS generated state
 /ios/build/
