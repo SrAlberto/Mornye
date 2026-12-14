@@ -248,10 +248,16 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_check_backend_apk.py'
           apk_dir=build/app/outputs/flutter-apk
+          # The audit must match the build flavour: Lite APKs (this job's
+          # MORNYE_DISCORD_SDK=0) carry no Discord libraries at all.
+          discord_flag=()
+          if [[ "${MORNYE_DISCORD_SDK:-0}" == "1" ]]; then
+            discord_flag+=(--discord-sdk)
+          fi
           python3 scripts/check_backend_apk.py "$apk_dir/Mornye-${VERSION}-arm64.apk" \
-            --backend rust --abis arm64-v8a --discord-sdk
+            --backend rust --abis arm64-v8a ${discord_flag[@]+"${discord_flag[@]}"}
           python3 scripts/check_backend_apk.py "$apk_dir/Mornye-${VERSION}-arm32.apk" \
-            --backend rust --abis armeabi-v7a --discord-sdk
+            --backend rust --abis armeabi-v7a ${discord_flag[@]+"${discord_flag[@]}"}
           for abi in arm64 arm32; do
             "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 \
               "$apk_dir/Mornye-${VERSION}-${abi}.apk"
@@ -874,6 +880,13 @@ jobs:
           version="$(jq -r .flutter .fvmrc)"
           read -r engine < "patches/flutter/${version}-desktop-engine.version"
           echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
+
+      # subosito/flutter-action extracts the Flutter SDK with unzip, which
+      # current Windows x64 runners no longer ship (the ARM64 image does).
+      - name: Install unzip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install unzip -y --no-progress
 
       - name: Setup Flutter
         if: matrix.arch == 'x64'

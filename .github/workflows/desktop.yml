@@ -365,6 +365,13 @@ jobs:
           read -r engine < "patches/flutter/${version}-desktop-engine.version"
           echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
 
+      # subosito/flutter-action extracts the Flutter SDK with unzip, which
+      # current Windows x64 runners no longer ship (the ARM64 image does).
+      - name: Install unzip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install unzip -y --no-progress
+
       - name: Setup Flutter
         if: matrix.arch == 'x64'
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
