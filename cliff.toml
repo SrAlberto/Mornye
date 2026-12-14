@@ -5,7 +5,7 @@
 # Template for the changelog body
 body = """
 {%- macro remote_url() -%}
-  https://github.com/mornyeapp/Mornye
+  https://github.com/SrAlberto/Mornye
 {%- endmacro -%}
 
 {% if version %}\

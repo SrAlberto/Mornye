@@ -36,7 +36,7 @@
 #define AppName "Mornye"
 #define AppExe "mornye.exe"
 #define AppUserModelId "com.zarz.mornye"
-#define AppUrl "https://github.com/mornyeapp/Mornye"
+#define AppUrl "https://github.com/SrAlberto/Mornye"
 
 #if Arch == "arm64"
   #define AllowedArchitectures "arm64"
@@ -52,7 +52,7 @@ AppVerName={#AppName} {#AppVersion}
 AppPublisher=zarzet
 AppPublisherURL={#AppUrl}
 AppSupportURL={#AppUrl}/issues
-AppUpdatesURL=https://github.com/mornyeapp/Mornye-Desktop/releases
+AppUpdatesURL=https://github.com/SrAlberto/Mornye-Desktop/releases
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} Setup

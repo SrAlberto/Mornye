@@ -847,7 +847,9 @@ jobs:
       - name: Build Rust desktop library
         run: ./scripts/build_rust_backend_windows.ps1 -Target ${{ matrix.rust_target }}
 
-      # Git Bash provides curl, unzip and sha256sum for the fetch script.
+      # Git Bash provides curl and sha256sum; the fetch script extracts the
+      # zip with unzip when present and falls back to Python otherwise
+      # (recent Git Bash has no unzip).
       - name: Fetch LGPL FFmpeg
         shell: bash
         run: bash scripts/fetch_desktop_ffmpeg.sh windows-${{ matrix.arch }}
@@ -1016,7 +1018,7 @@ jobs:
             build/desktop/SHA256SUMS-windows-${{ matrix.arch }}.txt
 
   # The phone release. Desktop packages are released separately in
-  # mornyeapp/Mornye-Desktop by create-desktop-release.
+  # SrAlberto/Mornye-Desktop by create-desktop-release.
   create-release:
     runs-on: ubuntu-latest
     needs: [get-version, build-android, build-ios]
@@ -1127,7 +1129,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Desktop packages are released in mornyeapp/Mornye-Desktop, where the
+  # Desktop packages are released in SrAlberto/Mornye-Desktop, where the
   # desktop updater looks. Releases stay drafts until the repository variable
   # DESKTOP_RELEASES_PUBLIC is 'true', so nothing ships before testing ends.
   create-desktop-release:
@@ -1249,7 +1251,7 @@ jobs:
       - name: Create desktop release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
-          repository: mornyeapp/Mornye-Desktop
+          repository: SrAlberto/Mornye-Desktop
           token: ${{ secrets.MORNYE_DESKTOP_RELEASE_TOKEN }}
           tag_name: ${{ needs.get-version.outputs.version }}
           name: Mornye ${{ needs.get-version.outputs.version }}

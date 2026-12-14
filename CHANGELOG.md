@@ -9,7 +9,7 @@ first: the dialog stops at 2000 characters in versions before 5.4.5 and at
 8096 from 5.4.5 on, and the Telegram post at 2500. GitHub shows it whole.
 
 Versions 4.9.7 to 5.4.0 have their notes on the
-[releases page](https://github.com/mornyeapp/Mornye/releases).
+[releases page](https://github.com/SrAlberto/Mornye/releases).
 
 ## [5.5.1] - 2026-12-06
 

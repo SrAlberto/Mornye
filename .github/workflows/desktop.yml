@@ -352,10 +352,8 @@ jobs:
         run: ./scripts/build_rust_backend_windows.ps1 -Target ${{ matrix.rust_target }}
 
       # Git Bash provides curl, unzip and sha256sum for the fetch script.
-      - name: Install unzip (Windows)
-        if: runner.os == 'Windows'
-        run: choco install unzip -y
-
+      # The fetch script extracts the zip with unzip when present and falls
+      # back to Python otherwise (recent Git Bash has no unzip).
       - name: Fetch LGPL FFmpeg
         shell: bash
         run: bash scripts/fetch_desktop_ffmpeg.sh windows-${{ matrix.arch }}

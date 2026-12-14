@@ -12,7 +12,7 @@ whether their Windows packages are signed; older unsigned releases remain unsign
 - The SignPath `CI builds` account can submit requests but cannot approve them.
 
 Release signing requires one manual approval, a trusted GitHub build and origin
-verification against `https://github.com/mornyeapp/Mornye.git`. The workflow
+verification against `https://github.com/SrAlberto/Mornye.git`. The workflow
 signs Mornye's executable and installer, enforcing their product name and
 version. Upstream binaries are included without re-signing them as Mornye.
 
@@ -33,7 +33,7 @@ binaries keep their upstream signatures and are not re-signed as Mornye.
 
 - Organization ID: `0d971895-d8d1-47e7-b64f-eb65df7f5102`
 - Project slug: `Mornye`
-- Repository: `https://github.com/mornyeapp/Mornye.git`
+- Repository: `https://github.com/SrAlberto/Mornye.git`
 - Trusted build system: GitHub.com
 - Production signing policy: `release-signing`
 
@@ -51,7 +51,7 @@ cannot process the ZIP archives created by `actions/upload-artifact`.
 
 ## GitHub Actions configuration
 
-Configure the following repository variables in `mornyeapp/Mornye`:
+Configure the following repository variables in `SrAlberto/Mornye`:
 
 | Variable | Value |
 | --- | --- |

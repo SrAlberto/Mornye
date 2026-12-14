@@ -8,7 +8,7 @@ the project.
 
 ## Before You Start
 
-- Search the [existing issues](https://github.com/mornyeapp/Mornye/issues)
+- Search the [existing issues](https://github.com/SrAlberto/Mornye/issues)
   before opening a new one.
 - Use the issue template that best matches the problem.
 - Keep pull requests focused. Separate unrelated fixes into separate PRs.
@@ -40,7 +40,7 @@ exact Flutter version declared in `.fvmrc` and replace `fvm flutter` with
    ```bash
    git clone https://github.com/YOUR_USERNAME/Mornye.git
    cd Mornye
-   git remote add upstream https://github.com/mornyeapp/Mornye.git
+   git remote add upstream https://github.com/SrAlberto/Mornye.git
    ```
 
 2. Install the pinned Flutter SDK and Dart dependencies:

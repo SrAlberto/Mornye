@@ -9,9 +9,9 @@
       "developerName": "zarzet",
       "version": "5.5.1",
       "versionDate": "2026-12-05",
-      "downloadURL": "https://github.com/mornyeapp/Mornye/releases/download/v5.5.1/Mornye-v5.5.1-ios-unsigned.ipa",
+      "downloadURL": "https://github.com/SrAlberto/Mornye/releases/download/v5.5.1/Mornye-v5.5.1-ios-unsigned.ipa",
       "localizedDescription": "Mornye is written in Flutter and uses installable extensions for metadata and audio downloads.",
-      "iconURL": "https://raw.githubusercontent.com/mornyeapp/Mornye/main/assets/images/logo.png",
+      "iconURL": "https://raw.githubusercontent.com/SrAlberto/Mornye/main/assets/images/logo.png",
       "size": 36222344
     }
   ]

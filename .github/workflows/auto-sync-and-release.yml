@@ -15,11 +15,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Sincronizar con upstream (mornyeapp/Mornye)
+      - name: Sincronizar con upstream (SrAlberto/Mornye)
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git remote add upstream https://github.com/mornyeapp/Mornye.git
+          git remote add upstream https://github.com/SrAlberto/Mornye.git
           git fetch upstream
           # Sincroniza la rama principal respetando tus commits (rebase)
           git rebase upstream/main
