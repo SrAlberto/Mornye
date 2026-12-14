@@ -112,8 +112,10 @@ jobs:
       - name: Cache Android NDK
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /usr/local/lib/android/sdk/ndk/30.0.16248370
-          key: ndk-30.0.16248370
+          path: |
+            /usr/local/lib/android/sdk/ndk/30.0.16248370
+            /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: ndk-30.0.16248370-28.2.13676358
 
       - name: Install Android SDK & NDK
         run: |
@@ -122,13 +124,25 @@ jobs:
 
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
-          # Install NDK r30 (supports 16KB page size for Android 15+)
+          # Install NDK r30 (supports 16KB page size for Android 15+). The
+          # jni plugin's Android library pins its own NDK (28.2.13676358);
+          # without it preinstalled, AGP downloads it mid-configuration and
+          # a truncated download (Premature EOF) fails the whole build.
           # Keep the installed platform aligned with compileSdk/targetSdk.
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;30.0.16248370" \
-            "platforms;android-37.0" \
-            "build-tools;37.0.0" \
-            "cmake;4.1.2"
+          # sdkmanager downloads are not atomic, so retry a few times.
+          for attempt in 1 2 3; do
+            if "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+              "ndk;30.0.16248370" \
+              "ndk;28.2.13676358" \
+              "platforms;android-37.0" \
+              "build-tools;37.0.0" \
+              "cmake;4.1.2"; then
+              break
+            fi
+            echo "sdkmanager attempt $attempt failed; retrying in 15s..." >&2
+            [[ "$attempt" == 3 ]] && exit 1
+            sleep 15
+          done
 
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
