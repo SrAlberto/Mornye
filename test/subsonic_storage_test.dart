@@ -81,6 +81,39 @@ void main() {
     },
   );
 
+  test('the Subsonic root browses playlists down to their songs', () async {
+    server.playlists = [
+      {
+        'id': 'pl / 1',
+        'name': 'Favourites',
+        'songCount': 3,
+        'entry': [
+          {...server.song, 'id': 's2', 'title': 'Second'},
+          {...server.song, 'id': 'video', 'isVideo': true},
+          {...server.song, 'id': 's1', 'title': 'First'},
+        ],
+      },
+      {'id': 'pl2', 'name': 'Empty', 'songCount': 0, 'entry': <Object?>[]},
+    ];
+    final client = storage.openSubsonic(server.connection());
+    addTearDown(client.close);
+
+    final root = await client.list('');
+    expect(root.map((entry) => entry.name), ['Artists', 'Albums', 'Playlists']);
+    expect(root.last.path, 'subsonic/playlists/');
+    expect(root.last.directory, isTrue);
+
+    final folders = await client.list('subsonic/playlists/');
+    expect(folders.map((entry) => entry.name), ['Favourites', 'Empty']);
+    expect(folders.every((entry) => entry.directory), isTrue);
+    expect(folders.first.path, startsWith('subsonic/playlist/'));
+
+    final songs = await client.list(folders.first.path);
+    expect(songs.map((entry) => entry.song?.id), ['s2', 's1']);
+    expect(songs.map((entry) => entry.name), ['Second.flac', 'First.flac']);
+    expect(await client.list(folders.last.path), isEmpty);
+  });
+
   test(
     'forced artwork refresh changes the decoded image key and survives reconnect',
     () async {

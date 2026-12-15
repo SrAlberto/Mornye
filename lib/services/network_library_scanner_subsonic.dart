@@ -20,6 +20,40 @@ extension on NetworkLibraryScanner {
       final covers = await Directory(
         '${(await _supportDirectory()).path}/library_covers',
       ).create(recursive: true);
+      // The playlists to import when the catalog has streamed: remember
+      // which songs they need so their rows can be kept as they pass by.
+      // A failed fetch must not fail the scan, and without the server's
+      // authoritative list no cleanup is safe, so it stays null then.
+      List<SubsonicPlaylist>? playlists;
+      final wantedSongIds = <String>{};
+      final playlistRows = <String, Map<String, dynamic>>{};
+      if (_importSubsonicPlaylists != null) {
+        try {
+          final listed = await client.playlists();
+          final complete = <SubsonicPlaylist>[];
+          for (final playlist in listed) {
+            await checkpoint();
+            // getPlaylists carries no songs; fetch each playlist in full so
+            // the import knows its songs without asking the server again.
+            final full = await client.playlist(playlist.id);
+            complete.add(full);
+            for (final song in full.songs) {
+              wantedSongIds.add(song.id);
+            }
+          }
+          playlists = complete;
+        } on StateError {
+          rethrow;
+        } catch (error, stack) {
+          _log.e(
+            'Subsonic playlists unavailable during library sync',
+            error,
+            stack,
+          );
+          playlists = null;
+          wantedSongIds.clear();
+        }
+      }
       file = File('${temp.path}/${NetworkStorageService.newId()}.ndjson');
       final writer = await _openOutput(file);
       output = writer;
@@ -60,6 +94,7 @@ extension on NetworkLibraryScanner {
               .toIso8601String();
         }
         if (cover != null) row['coverPath'] = cover;
+        if (wantedSongIds.contains(song.id)) playlistRows[song.id] = row;
         buffer.writeln(jsonEncode(row));
         count++;
         buffered++;
@@ -75,6 +110,27 @@ extension on NetworkLibraryScanner {
       await writer.close();
       output = null;
       await checkpoint();
+      // Import the playlists now, in the same moment as the scan, from the
+      // rows just streamed: existing mirrors are updated in place and
+      // duplicates/orphans are cleaned before the library commit lands.
+      if (playlists != null && _importSubsonicPlaylists != null) {
+        try {
+          await _importSubsonicPlaylists(
+            connection: connection,
+            playlists: playlists,
+            rowsBySongId: playlistRows,
+            refreshCovers: forceFullScan,
+          );
+        } on StateError {
+          rethrow;
+        } catch (error, stack) {
+          _log.e(
+            'Subsonic playlist import during library sync failed',
+            error,
+            stack,
+          );
+        }
+      }
       complete = true;
       return LibraryScanNDJSONFile(
         file: file,

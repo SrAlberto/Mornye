@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:mornye/models/library_collections.dart';
 import 'package:mornye/services/library_collections_database.dart';
+import 'package:mornye/services/network_library_scanner.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/network_storage_service.dart';
 import 'package:mornye/services/subsonic_playlist_mirror.dart';
@@ -307,4 +308,60 @@ void main() {
       subsonicMirroredPlaylistId('fixture', 'pl1'),
     ]);
   });
+
+  test(
+    'the scan imports playlists from its streamed rows, in the moment',
+    () async {
+      await saveOtherConnection('other-connection');
+      // A stale copy of the same server playlist under an earlier connection:
+      // the in-scan import must replace it, not wait for a later pass.
+      await seedMirror('other-connection', 'pl1');
+      // s3/s4 are not in the Library database: only the rows captured while
+      // streaming the catalog can resolve them.
+      server.library = [
+        {...serverSong('s3', 'Three'), 'albumId': 'album1'},
+        {...serverSong('s4', 'Four'), 'albumId': 'album1'},
+      ];
+      server.playlists = [
+        {
+          'id': 'pl1',
+          'name': 'In scan',
+          'entry': [serverSong('s4', 'Four'), serverSong('s3', 'Three')],
+        },
+      ];
+      final scanner = NetworkLibraryScanner(
+        storage: storage,
+        supportDirectory: () async => covers,
+        temporaryDirectory: () async => covers,
+        importSubsonicPlaylists:
+            ({
+              required connection,
+              required playlists,
+              required rowsBySongId,
+              required refreshCovers,
+            }) async {
+              await mirror.importFromScanRows(
+                connection: connection,
+                playlists: playlists,
+                rowsBySongId: rowsBySongId,
+                refreshCovers: refreshCovers,
+              );
+            },
+      );
+
+      final scanFile = await scanner.scan(
+        'network://${connection.id}/',
+        checkpoint: () async {},
+        onProgress: (_, _, _) {},
+      );
+      addTearDown(scanFile.delete);
+
+      final remaining = await collections.loadMirroredPlaylistRows('subsonic:');
+      expect(remaining.map((r) => r.id), [
+        subsonicMirroredPlaylistId('fixture', 'pl1'),
+      ]);
+      final tracks = await collections.loadPlaylistTracks(remaining.single.id);
+      expect(tracks.map((t) => t.name), ['Four', 'Three']);
+    },
+  );
 }

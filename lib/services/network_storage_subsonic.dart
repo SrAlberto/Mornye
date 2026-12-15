@@ -360,6 +360,11 @@ class SubsonicClient {
         : _subsonicText(value, 'title'),
     directory: true,
   );
+  NetworkEntry _playlist(SubsonicPlaylist playlist) => NetworkEntry(
+    'subsonic/playlist/${_subsonicId(playlist.id)}/',
+    playlist.name.isNotEmpty ? playlist.name : 'Playlist',
+    directory: true,
+  );
 
   Future<List<NetworkEntry>> list(String path) async {
     networkPath(path);
@@ -368,6 +373,7 @@ class SubsonicClient {
       return const [
         NetworkEntry('subsonic/artists/', 'Artists', directory: true),
         NetworkEntry('subsonic/albums/', 'Albums', directory: true),
+        NetworkEntry('subsonic/playlists/', 'Playlists', directory: true),
       ];
     }
     if (path == 'subsonic/artists/') {
@@ -376,6 +382,10 @@ class SubsonicClient {
         for (final index in _subsonicList(artists['index']))
           for (final artist in _subsonicList(index['artist'])) _artist(artist),
       ]);
+    }
+    if (path == 'subsonic/playlists/') {
+      // Server order: playlist order is the user's own arrangement.
+      return (await playlists()).map(_playlist).toList();
     }
     final segments = path.split('/');
     if (path == 'subsonic/albums/' ||
@@ -413,6 +423,9 @@ class SubsonicClient {
     if (segments[1] == 'album') {
       return (await _songs(id)).map((song) => song.entry).toList();
     }
+    if (segments[1] == 'playlist') {
+      return (await playlistSongs(id)).map((song) => song.entry).toList();
+    }
     throw const FormatException('Invalid Subsonic folder');
   }
 
@@ -439,10 +452,14 @@ class SubsonicClient {
       SubsonicPlaylist(playlist),
   ];
 
-  /// The songs of the playlist [id] in the server's order.
-  Future<List<SubsonicSong>> playlistSongs(String id) async => SubsonicPlaylist(
+  /// The playlist [id] with its songs, as `getPlaylist` describes it.
+  Future<SubsonicPlaylist> playlist(String id) async => SubsonicPlaylist(
     _subsonicMap((await request('getPlaylist', {'id': id}))['playlist']),
-  ).songs;
+  );
+
+  /// The songs of the playlist [id] in the server's order.
+  Future<List<SubsonicSong>> playlistSongs(String id) async =>
+      (await playlist(id)).songs;
 
   Future<List<NetworkEntry>> search(String query) async {
     final result = _subsonicMap(

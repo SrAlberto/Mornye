@@ -60,6 +60,40 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
     final scanner = NetworkLibraryScanner(
       storage: _networkStorage,
       readCachedRows: (paths) => _db.readNetworkScanRows(sourceId, paths),
+      // Playlists are imported inside the scan, from the rows it streams,
+      // so they (and the duplicate cleanup) land in Biblioteca in the same
+      // moment instead of in a second pass after the scan finishes.
+      importSubsonicPlaylists:
+          ({
+            required connection,
+            required playlists,
+            required rowsBySongId,
+            required refreshCovers,
+          }) async {
+            try {
+              final changed =
+                  await SubsonicPlaylistMirror(
+                    storage: _networkStorage,
+                  ).importFromScanRows(
+                    connection: connection,
+                    playlists: playlists,
+                    rowsBySongId: rowsBySongId,
+                    refreshCovers: refreshCovers,
+                    isCancelled: () => _scanCancelRequested || !ref.mounted,
+                  );
+              if (changed && ref.mounted) {
+                await ref
+                    .read(libraryCollectionsProvider.notifier)
+                    .reloadFromDatabase();
+              }
+            } catch (error, stack) {
+              _log.e(
+                'Subsonic playlist import during scan failed',
+                error,
+                stack,
+              );
+            }
+          },
     );
     _networkScanner = scanner;
     try {
@@ -71,35 +105,6 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
       );
     } finally {
       if (identical(_networkScanner, scanner)) _networkScanner = null;
-    }
-  }
-
-  /// After a committed `network://` scan of a Subsonic connection, mirror
-  /// the server's playlists into the native playlists and reload the
-  /// collections once. Other sources have nothing to mirror.
-  Future<void> _mirrorSubsonicPlaylists(
-    String folderPath, {
-    required bool forceFullScan,
-  }) async {
-    if (!folderPath.startsWith('network://')) return;
-    final host = Uri.tryParse(folderPath)?.host;
-    if (host == null || host.isEmpty) return;
-    try {
-      final connection = await _networkStorage.connection(host);
-      if (connection.protocol != NetworkProtocol.subsonic) return;
-      final changed = await SubsonicPlaylistMirror(storage: _networkStorage)
-          .mirror(
-            connection,
-            refreshCovers: forceFullScan,
-            isCancelled: () => _scanCancelRequested || !ref.mounted,
-          );
-      if (changed && ref.mounted) {
-        await ref
-            .read(libraryCollectionsProvider.notifier)
-            .reloadFromDatabase();
-      }
-    } catch (error, stack) {
-      _log.e('Subsonic playlist mirror failed after scan', error, stack);
     }
   }
 
@@ -370,13 +375,8 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
             ..clearLiveImages();
         }
 
-        // The scan committed its rows, so a Subsonic source's playlists can
-        // now resolve against them. A mirror failure never fails the scan.
-        await _mirrorSubsonicPlaylists(
-          effectiveFolderPath,
-          forceFullScan: forceFullScan,
-        );
-        if (!ref.mounted || _scanCancelRequested) return;
+        // Subsonic playlists were already imported inside the scan (see
+        // _scanNetworkFolder), from the rows it streamed.
 
         await _finishScan(
           sourceId: activeSourceId,

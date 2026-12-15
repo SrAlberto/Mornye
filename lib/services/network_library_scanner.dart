@@ -18,6 +18,18 @@ part 'network_library_scanner_virtual.dart';
 
 final _log = AppLogger('LocalLibrary');
 
+/// Imports the Subsonic playlists of a scan from the catalog rows captured
+/// as they streamed, keyed by server song id. Runs inside the scan, before
+/// the library commit, so playlists (and their duplicate/orphan cleanup)
+/// land in Biblioteca in the same moment instead of in a second pass.
+typedef SubsonicScanPlaylistsImport =
+    Future<void> Function({
+      required NetworkConnection connection,
+      required List<SubsonicPlaylist> playlists,
+      required Map<String, Map<String, dynamic>> rowsBySongId,
+      required bool refreshCovers,
+    });
+
 /// Bounded tag prefetch; only NDJSON and artwork are stored locally.
 /// Failed listings never count as empty directories. Partial scans retain old
 /// rows only under unreadable folders or at unreadable files.
@@ -31,9 +43,11 @@ class NetworkLibraryScanner {
     Future<Directory> Function()? temporaryDirectory,
     Future<RandomAccessFile> Function(File)? openOutput,
     int? metadataConcurrency,
+    SubsonicScanPlaylistsImport? importSubsonicPlaylists,
   }) : _storage = storage ?? NetworkStorageService.instance,
        _readMetadata = readMetadata,
        _readCachedRows = readCachedRows,
+       _importSubsonicPlaylists = importSubsonicPlaylists,
        _metadataConcurrency = metadataConcurrency == null
            ? null
            : RangeError.checkValueInInterval(metadataConcurrency, 1, 4),
@@ -45,6 +59,7 @@ class NetworkLibraryScanner {
   final Future<Map<String, dynamic>> Function(String)? _readMetadata;
   final Future<Map<String, Map<String, dynamic>>> Function(List<String>)?
   _readCachedRows;
+  final SubsonicScanPlaylistsImport? _importSubsonicPlaylists;
   final int? _metadataConcurrency;
   final Future<Directory> Function() _supportDirectory, _temporaryDirectory;
   final Future<RandomAccessFile> Function(File) _openOutput;
