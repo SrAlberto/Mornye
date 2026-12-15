@@ -474,12 +474,37 @@ class UpdateChecker {
         if (latestParts[i] < currentParts[i]) return false;
       }
 
-      final latestHasSuffix = latest.contains('-');
-      final currentHasSuffix = current.contains('-');
+      final latestSuffix =
+          latest.contains('-') ? latest.split('-').sublist(1).join('-') : null;
+      final currentSuffix = current.contains('-')
+          ? current.split('-').sublist(1).join('-')
+          : null;
 
-      if (!latestHasSuffix && currentHasSuffix) return true;
+      if (latestSuffix == null && currentSuffix == null) return false;
+      // A stable release outranks any prerelease of the same base version.
+      if (latestSuffix == null) return true;
+      if (currentSuffix == null) return false;
 
-      return false;
+      // Both are prereleases of the same base: compare dot-separated
+      // identifiers, numeric ones by value (beta.1.10 > beta.1.9).
+      final latestIds = latestSuffix.split('.');
+      final currentIds = currentSuffix.split('.');
+      for (int i = 0; i < latestIds.length && i < currentIds.length; i++) {
+        final latestNum = int.tryParse(latestIds[i]);
+        final currentNum = int.tryParse(currentIds[i]);
+        if (latestNum != null && currentNum != null) {
+          if (latestNum != currentNum) return latestNum > currentNum;
+        } else if (latestNum != null) {
+          // Numeric identifiers rank below alphanumeric ones (semver).
+          return false;
+        } else if (currentNum != null) {
+          return true;
+        } else if (latestIds[i] != currentIds[i]) {
+          return latestIds[i].compareTo(currentIds[i]) > 0;
+        }
+      }
+      // All shared identifiers equal: the longer suffix is the newer one.
+      return latestIds.length > currentIds.length;
     } catch (e) {
       _log.e('Error comparing versions: $e');
       return false;
