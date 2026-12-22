@@ -6,11 +6,11 @@ import re
 import sys
 
 
-# Verified against both official v5.5.1 APKs. Review any key rotation explicitly.
+# Verified against the SrAlberto/Mornye release APKs. Review any key rotation explicitly.
 PACKAGE_NAME = "com.zarz.mornye"
 CERTIFICATE_SHA256 = (
-    "B2:3D:FB:B1:15:EF:3A:8E:10:02:8F:72:A1:F8:91:EF:"
-    "00:38:D6:EE:93:E8:F4:D9:05:DA:04:CC:A9:9D:73:16"
+    "40:81:86:50:8A:C0:0C:FF:C1:75:78:4C:B9:A1:12:AD:"
+    "54:08:C3:3F:B6:73:B5:59:94:47:BE:2C:0B:7D:6A:EB"
 )
 
 

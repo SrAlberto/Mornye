@@ -7,8 +7,8 @@ import apk_signing
 
 
 PACKAGE = "com.zarz.mornye"
-# apksigner verify --verbose --print-certs on the official v5.5.1 APKs.
-DIGEST = "b23dfbb115ef3a8e10028f72a1f891ef0038d6ee93e8f4d905da04cca99d7316"
+# apksigner verify --verbose --print-certs on the SrAlberto/Mornye v5.5.2-beta.1.10 APK.
+DIGEST = "408186508ac00cffc175784cb9a112ad5408c33fb673b5599447be2c0b7d6aeb"
 REPORT = f"""Verifies
 Number of signers: 1
 V3.0 Signer: certificate SHA-256 digest: {DIGEST}

@@ -461,14 +461,14 @@ See the [Windows code signing policy and release setup](.github/signpath/README.
 
 ### APK signature verification
 
-The ARM64 and ARM32 APKs from [Mornye releases](https://github.com/mornyeapp/Mornye/releases)
+The ARM64 and ARM32 APKs from [Mornye releases](https://github.com/SrAlberto/Mornye/releases)
 share the same package name and signing certificate SHA-256 fingerprint.
 To check a build installed through Obtainium or another source, share both
 lines below with [AppVerifier](https://github.com/soupslurpr/AppVerifier).
 
 ```text
 com.zarz.mornye
-B2:3D:FB:B1:15:EF:3A:8E:10:02:8F:72:A1:F8:91:EF:00:38:D6:EE:93:E8:F4:D9:05:DA:04:CC:A9:9D:73:16
+40:81:86:50:8A:C0:0C:FF:C1:75:78:4C:B9:A1:12:AD:54:08:C3:3F:B6:73:B5:59:94:47:BE:2C:0B:7D:6A:EB
 ```
 
 On a computer, run these commands with the [Android SDK Build Tools](https://developer.android.com/tools/apksigner).
