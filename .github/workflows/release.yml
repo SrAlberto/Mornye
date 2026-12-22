@@ -197,7 +197,8 @@ jobs:
           signing_dir="$(mktemp -d "$RUNNER_TEMP/mornye-signing.XXXXXX")"
           trap 'rm -rf "$signing_dir"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_dir/release.jks"
-          apksigner="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          build_tools="$ANDROID_HOME/build-tools/37.0.0"
+          apksigner="$build_tools/apksigner"
           apk_dir=build/app/outputs/flutter-apk
 
           for target in arm64-v8a:arm64 armeabi-v7a:arm32; do
@@ -237,6 +238,8 @@ jobs:
               echo "ERROR: Refusing to publish a debug-signed APK" >&2
               exit 1
             fi
+            package="$("$build_tools/aapt2" dump packagename "$apk")"
+            python3 scripts/apk_signing.py --verify-package "$package" <<< "$report"
             printf '%s\n' "$report" | grep -E '^Verifies$|^Verified using v[1234] scheme|certificate SHA-256 digest:'
           done
 
@@ -869,38 +872,26 @@ jobs:
       - name: Build Rust desktop library
         run: ./scripts/build_rust_backend_windows.ps1 -Target ${{ matrix.rust_target }}
 
-      # Git Bash provides curl and sha256sum; the fetch script extracts the
-      # zip with unzip when present and falls back to Python otherwise
-      # (recent Git Bash has no unzip).
+      # Git Bash provides curl and sha256sum, and PowerShell unzips, for the
+      # fetch script.
       - name: Fetch LGPL FFmpeg
         shell: bash
         run: bash scripts/fetch_desktop_ffmpeg.sh windows-${{ matrix.arch }}
 
+      # A version file pins a newer stable-branch engine only while the pinned
+      # SDK lacks a desktop fix; otherwise Flutter uses its own engine.
       - name: Select the patched desktop Flutter engine
         shell: bash
         run: |
           version="$(jq -r .flutter .fvmrc)"
-          read -r engine < "patches/flutter/${version}-desktop-engine.version"
-          echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
-
-      # subosito/flutter-action extracts the Flutter SDK with unzip, which
-      # current Windows x64 runners no longer ship (the ARM64 image does).
-      - name: Install unzip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: choco install unzip -y --no-progress
+          file="patches/flutter/${version}-desktop-engine.version"
+          if [[ -f "$file" ]]; then
+            read -r engine < "$file"
+            echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
+          fi
 
       - name: Setup Flutter
-        if: matrix.arch == 'x64'
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          channel: "stable"
-          flutter-version-file: .fvmrc
-          cache: true
-
-      - name: Setup native ARM64 Flutter
-        if: matrix.arch == 'arm64'
-        run: ./scripts/setup_flutter_windows_arm64.ps1
+        run: ./scripts/setup_flutter_windows.ps1
 
       - name: Cache pub dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1122,6 +1113,7 @@ jobs:
               >> /tmp/release_body.txt
           fi
 
+          apk_info="$(python3 scripts/apk_signing.py --print-info)"
           cat >> /tmp/release_body.txt << FOOTER
 
           ---
@@ -1132,6 +1124,13 @@ jobs:
           - **arm64**: \`Mornye-${VERSION}-arm64.apk\` (recommended for modern devices)
           - **arm32**: \`Mornye-${VERSION}-arm32.apk\` (older devices)
           - \`*.apk.idsig\`: V4 signatures for \`adb install --incremental\` only; normal installs do not need them
+
+          [Verify either APK](https://github.com/${REPO_OWNER}/${REPO_NAME}/blob/${GITHUB_SHA}/README.md#apk-signature-verification)
+          using the package name and signing certificate SHA-256 fingerprint below.
+
+          \`\`\`text
+          ${apk_info}
+          \`\`\`
 
           \`SHA256SUMS.txt\` lists the SHA-256 of every file above.
 

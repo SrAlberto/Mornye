@@ -137,26 +137,6 @@ sha256_of() {
   fi
 }
 
-# Extracts a zip archive into a directory. Git Bash on recent Windows
-# runners no longer ships unzip, so fall back to Python (always present on
-# the runners) and finally to PowerShell's Expand-Archive.
-extract_zip() {
-  local archive="$1" dest="$2"
-  if command -v unzip >/dev/null 2>&1; then
-    unzip -q "$archive" -d "$dest"
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$archive" "$dest"
-  elif command -v python >/dev/null 2>&1; then
-    python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$archive" "$dest"
-  elif command -v pwsh >/dev/null 2>&1; then
-    MORNYE_ZIP="$archive" MORNYE_ZIP_DEST="$dest" pwsh -NoProfile -Command \
-      'Expand-Archive -LiteralPath $env:MORNYE_ZIP -DestinationPath $env:MORNYE_ZIP_DEST -Force'
-  else
-    echo "Error: cannot extract $archive: install unzip or Python." >&2
-    exit 1
-  fi
-}
-
 download() {
   local url="$1" dest="$2"
   if [[ ! -f "$dest" ]]; then
@@ -202,8 +182,11 @@ fetch_btbn() {
 
   rm -rf "$WORK_DIR/extract"
   mkdir -p "$WORK_DIR/extract"
-  if [[ "$ext" == "zip" ]]; then
-    extract_zip "$WORK_DIR/$asset" "$WORK_DIR/extract"
+  if [[ "$ext" == "zip" ]] && command -v unzip > /dev/null; then
+    unzip -q "$WORK_DIR/$asset" -d "$WORK_DIR/extract"
+  elif [[ "$ext" == "zip" ]]; then
+    # Git Bash on the GitHub Windows runners no longer has unzip.
+    powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -ErrorAction Stop -LiteralPath '$(cygpath -w "$WORK_DIR/$asset")' -DestinationPath '$(cygpath -w "$WORK_DIR/extract")'"
   else
     tar -xJf "$WORK_DIR/$asset" -C "$WORK_DIR/extract"
   fi

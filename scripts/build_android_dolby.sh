@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the audio-only Media3 FFmpeg renderer. Its private static libraries
-# must not resolve symbols from FFmpegKit, which uses a different FFmpeg ABI.
+# must not resolve symbols from FFmpegKit, which uses a different codec build.
 set -euo pipefail
 
 output=$1
@@ -38,12 +38,10 @@ fetch() {
     fi
 }
 
-# ferrellsl/ffmpeg-ac4 branch ffmpeg-6.0.1 (the previous commit was removed
-# upstream, so the pinned tarball URL returned 404).
-revision=0019ba9f7ff80afffda0d5a043bd2af580b779a7
+revision=4374b419f9acaf0aa8be5328433cb62765718d85
 source_dir="$work/FFmpeg-$revision"
 fetch "https://codeload.github.com/ferrellsl/ffmpeg-ac4/tar.gz/$revision" "$work/ffmpeg.tar.gz" \
-    ee55c6aaa1427399340a084a57cc77f46beee455d6afd7c7d0d8edf98b75a836
+    18dcce166fecd8a1067246d7888ef522863140a7f67c3f5bd5ee476820cb4129
 mkdir -p "$source_dir"
 tar -xzf "$work/ffmpeg.tar.gz" --strip-components=1 -C "$source_dir"
 # The source archive records these shell tools as ordinary data files.
