@@ -11,6 +11,18 @@ first: the dialog stops at 2000 characters in versions before 5.4.5 and at
 Versions 4.9.7 to 5.4.0 have their notes on the
 [releases page](https://github.com/SrAlberto/Mornye/releases).
 
+## [5.5.6-beta.3] - 2026-12-27
+
+### Added
+
+- **Mornye 5.6.0**: This beta brings the full 5.6.0 update to the fork, including the redesigned Material style, the new Radio tab, Mornye Link device permissions, app icon choices, transfer to device, Siri and Android shortcuts, queue and playlist improvements, and the performance and reliability work listed under [5.6.0](#560---2026-12-24).
+- **Fork features**: Keeps the fork's Subsonic playlist mirroring and Discord Rich Presence production builds.
+
+### Fixed
+
+- **Update checks**: Pre-release suffixes are compared correctly, so devices on a beta are only offered newer builds.
+- **Stability**: Includes all fixes from Mornye 5.6.0 and the Android and Windows release pipeline updates.
+
 ## [5.6.0] - 2026-12-24
 
 ### Added
