@@ -230,6 +230,7 @@ Mornye combines a Flutter/Dart UI, a Rust backend from
 
 See the [Contributing Guide](CONTRIBUTING.md) for setup, Android and iOS builds,
 Full/Lite variants, crash symbols, validation, and pull request guidelines.
+Changes specific to this fork are recorded in [docs/FORK_CHANGES.md](docs/FORK_CHANGES.md).
 
 ---
 
