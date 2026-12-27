@@ -474,37 +474,31 @@ class UpdateChecker {
         if (latestParts[i] < currentParts[i]) return false;
       }
 
-      final latestSuffix =
-          latest.contains('-') ? latest.split('-').sublist(1).join('-') : null;
-      final currentSuffix = current.contains('-')
-          ? current.split('-').sublist(1).join('-')
-          : null;
+      final latestDash = latest.indexOf('-');
+      final currentDash = current.indexOf('-');
+      if (currentDash < 0) return false;
+      if (latestDash < 0) return true;
 
-      if (latestSuffix == null && currentSuffix == null) return false;
-      // A stable release outranks any prerelease of the same base version.
-      if (latestSuffix == null) return true;
-      if (currentSuffix == null) return false;
-
-      // Both are prereleases of the same base: compare dot-separated
-      // identifiers, numeric ones by value (beta.1.10 > beta.1.9).
-      final latestIds = latestSuffix.split('.');
-      final currentIds = currentSuffix.split('.');
-      for (int i = 0; i < latestIds.length && i < currentIds.length; i++) {
-        final latestNum = int.tryParse(latestIds[i]);
-        final currentNum = int.tryParse(currentIds[i]);
-        if (latestNum != null && currentNum != null) {
-          if (latestNum != currentNum) return latestNum > currentNum;
-        } else if (latestNum != null) {
-          // Numeric identifiers rank below alphanumeric ones (semver).
-          return false;
-        } else if (currentNum != null) {
-          return true;
-        } else if (latestIds[i] != currentIds[i]) {
-          return latestIds[i].compareTo(currentIds[i]) > 0;
-        }
+      // Two previews of one version: words by name, numbers by value.
+      final part = RegExp(r'\d+|[a-z]+');
+      List<String> parts(String version, int dash) => [
+        for (final match in part.allMatches(
+          version.substring(dash + 1).toLowerCase(),
+        ))
+          match[0]!,
+      ];
+      final latestSuffix = parts(latest, latestDash);
+      final currentSuffix = parts(current, currentDash);
+      for (var i = 0; i < latestSuffix.length; i++) {
+        if (i >= currentSuffix.length) return true;
+        final latestNumber = int.tryParse(latestSuffix[i]);
+        final currentNumber = int.tryParse(currentSuffix[i]);
+        final order = latestNumber != null && currentNumber != null
+            ? latestNumber.compareTo(currentNumber)
+            : latestSuffix[i].compareTo(currentSuffix[i]);
+        if (order != 0) return order > 0;
       }
-      // All shared identifiers equal: the longer suffix is the newer one.
-      return latestIds.length > currentIds.length;
+      return false;
     } catch (e) {
       _log.e('Error comparing versions: $e');
       return false;

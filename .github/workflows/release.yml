@@ -134,7 +134,7 @@ jobs:
               "ndk;28.2.13676358" \
               "platforms;android-37.0" \
               "build-tools;37.0.0" \
-              "cmake;4.1.2"; then
+              "cmake;4.4.5"; then
               break
             fi
             echo "sdkmanager attempt $attempt failed; retrying in 15s..." >&2
