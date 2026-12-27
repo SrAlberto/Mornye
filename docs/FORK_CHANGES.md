@@ -28,13 +28,12 @@ _(vacío por ahora)_
 
 ---
 
-## 5.5.6-beta.3 — 27 de diciembre de 2026
+## 5.6.1-beta.1 — 27 de diciembre de 2026
 
 ### Versión
 
-- Versión `5.5.6-beta.3` (build `191`), siguiente beta tras
-  `5.5.6-beta.2` (build `190`). Incluye el merge de Mornye `5.6.0` en
-  `main-new`.
+- Versión `5.6.1-beta.1` (build `191`), siguiente beta tras la estable
+  `5.6.0`. Incluye el merge de Mornye `5.6.0` en `main-new`.
 
 ---
 

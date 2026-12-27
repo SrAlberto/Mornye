@@ -7,8 +7,8 @@ siguiente release (Android y Windows).
 
 | Archivo | Qué contiene | ¿A mano? | Lo usa |
 | --- | --- | --- | --- |
-| `pubspec.yaml` | `version: X.Y.Z[-beta.N]+M` (ahora `5.5.6-beta.3+191`) | **Sí** | Flutter para `versionName` (`X.Y.Z[-beta.N]`) y `versionCode` base (`M`); de aquí lo toman Android, Windows y el CI. |
-| `lib/constants/app_info.dart` | `AppInfo.version` y `AppInfo.buildNumber` (ahora `'5.5.6-beta.3'` y `'191'`) | **Sí** | Lo muestra la app (Ajustes/Acerca), los diagnósticos y el updater (`UpdateChecker` compara con `AppInfo.version`). Se mantiene sincronizado a mano con `pubspec.yaml`. |
+| `pubspec.yaml` | `version: X.Y.Z[-beta.N]+M` (ahora `5.6.1-beta.1+191`) | **Sí** | Flutter para `versionName` (`X.Y.Z[-beta.N]`) y `versionCode` base (`M`); de aquí lo toman Android, Windows y el CI. |
+| `lib/constants/app_info.dart` | `AppInfo.version` y `AppInfo.buildNumber` (ahora `'5.6.1-beta.1'` y `'191'`) | **Sí** | Lo muestra la app (Ajustes/Acerca), los diagnósticos y el updater (`UpdateChecker` compara con `AppInfo.version`). Se mantiene sincronizado a mano con `pubspec.yaml`. |
 | `android/app/build.gradle.kts` | `versionCode = flutter.versionCode` y `versionName = flutter.versionName` | No | Gradle lo deriva de `pubspec.yaml`; no se edita para una release. |
 | `.github/workflows/release.yml` | Versión de la release = tag `v*` empujado o entrada `version` de `workflow_dispatch` | **Sí (vía tag)** | Valida el formato, detecta prerelease (`-alpha`, `-beta`, `-preview`, `-rc`) y nombra APKs, instaladores y releases. **No lee `pubspec.yaml`**: el tag debe coincidir con la versión de `pubspec.yaml`/`AppInfo`. |
 | `CHANGELOG.md` | Sección `## [X.Y.Z[-beta.N]] - AAAA-MM-DD` (o `## [Unreleased]`) | **Sí** | `scripts/release_notes.py` toma esa sección como notas de la release; si no existe, usa `Unreleased` y, si tampoco, la lista de commits. |
@@ -33,26 +33,26 @@ el número `M` de `pubspec.yaml` después de `+`. Al compilar con
 
 Android exige un `versionCode` estrictamente mayor para instalar una
 actualización encima. Por tanto, **el siguiente build number debe ser mayor que
-191** (por ejemplo `192`); si no, la instalación sobre `5.5.6-beta.3` falla.
+191** (por ejemplo `192`); si no, la instalación sobre `5.6.1-beta.1` falla.
 
 ## Qué tocar para la siguiente release
 
-Ejemplo con la próxima beta `5.5.6-beta.4` y build `192`:
+Ejemplo con la próxima beta `5.6.1-beta.2` y build `192`:
 
-1. `pubspec.yaml`: cambiar `version: 5.5.6-beta.3+191` por
-   `version: 5.5.6-beta.4+192` (el build `192` debe ser mayor que el `191`
+1. `pubspec.yaml`: cambiar `version: 5.6.1-beta.1+191` por
+   `version: 5.6.1-beta.2+192` (el build `192` debe ser mayor que el `191`
    actual).
-2. `lib/constants/app_info.dart`: poner `version = '5.5.6-beta.4'` y
+2. `lib/constants/app_info.dart`: poner `version = '5.6.1-beta.2'` y
    `buildNumber = '192'`, iguales a `pubspec.yaml`.
-3. `CHANGELOG.md`: añadir la sección `## [5.5.6-beta.4] - AAAA-MM-DD` (o
+3. `CHANGELOG.md`: añadir la sección `## [5.6.1-beta.2] - AAAA-MM-DD` (o
    actualizar `## [Unreleased]`) con las notas visibles para el usuario.
 4. `docs/FORK_CHANGES.md` (opcional): anotar la versión/build y los cambios
    propios del fork.
 5. Commit y push a `main-new`.
 6. Crear y empujar el tag con prefijo `v` y sin `+build`:
-   `git tag v5.5.6-beta.4` y `git push origin v5.5.6-beta.4`.
+   `git tag v5.6.1-beta.2` y `git push origin v5.6.1-beta.2`.
    Ese tag dispara `.github/workflows/release.yml`. Como alternativa se puede
-   lanzar el workflow a mano con `version = v5.5.6-beta.4`.
+   lanzar el workflow a mano con `version = v5.6.1-beta.2`.
 7. El CI compila y publica:
    - Android en `SrAlberto/Mornye` (APKs, `.idsig` y `SHA256SUMS.txt`).
    - Windows en `SrAlberto/Mornye-Desktop` (instalador y portable). La variable
@@ -71,7 +71,7 @@ Ejemplo con la próxima beta `5.5.6-beta.4` y build `192`:
 
 ## Valores actuales (27/12/2026)
 
-- `pubspec.yaml`: `5.5.6-beta.3+191`
-- `lib/constants/app_info.dart`: `version = '5.5.6-beta.3'`, `buildNumber = '191'`
-- Último tag publicado: `v5.5.6-beta.3`
+- `pubspec.yaml`: `5.6.1-beta.1+191`
+- `lib/constants/app_info.dart`: `version = '5.6.1-beta.1'`, `buildNumber = '191'`
+- Último tag publicado: `v5.6.1-beta.1`
 - Próximo build number mínimo: `192`
