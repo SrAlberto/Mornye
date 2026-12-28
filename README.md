@@ -385,8 +385,8 @@ control. Lower the volume before you press play.
 <br>
 
 From the providers in **Settings > Lyrics > Lyrics Provider Priority**, tried
-top to bottom until one has the song. By default that is Apple Music (through
-Paxsenix), lrc.red, Zarz-LRC, LyricsPlus and LRCLIB; you can
+top to bottom until one has the song. By default that is Paxsenix (lyrics from
+Apple Music), lrc.red, Zarz-LRC, LyricsPlus and LRCLIB; you can
 reorder them or turn on others. Lyrics already in a file always come first.
 If a file has none, tap **Search online** on the player's lyrics page.
 
@@ -533,6 +533,15 @@ above. Ignore differences in capitalization and colons. If verification fails
 or either value differs, do not install the APK.
 
 The hashes in `SHA256SUMS.txt` verify individual files and change with each build.
+
+### macOS keychain prompt
+
+After you rebuild Mornye locally or update an ad hoc signed build, macOS may
+ask again for access to `flutter_secure_storage_service` in your login keychain.
+Check that the request comes from the copy of Mornye you trust. Choose
+**Allow Once** for this request or **Always Allow** to remember your choice.
+If you did not expect the request, choose **Deny**.
+See [Apple's guide to keychain access](https://support.apple.com/guide/mac-help/kychn002/mac).
 
 ---
 

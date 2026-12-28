@@ -110,6 +110,7 @@ class NetworkLibraryScanner {
     bool forceFullScan = false,
     required Future<void> Function() checkpoint,
     required void Function(int processed, int errors, String name) onProgress,
+    void Function(File output)? onOutput,
   }) async {
     if (_running) {
       throw StateError('Network library scanner is already running');
@@ -126,6 +127,7 @@ class NetworkLibraryScanner {
           if (_cancelled) throw StateError('Network library scan cancelled');
         },
         onProgress: onProgress,
+        onOutput: onOutput,
       );
     } finally {
       _activeMetadata = null;
@@ -139,6 +141,7 @@ class NetworkLibraryScanner {
     required bool forceFullScan,
     required Future<void> Function() checkpoint,
     required void Function(int processed, int errors, String name) onProgress,
+    void Function(File output)? onOutput,
   }) async {
     final uri = Uri.parse(source);
     if (uri.scheme != 'network' ||
@@ -168,6 +171,7 @@ class NetworkLibraryScanner {
         forceFullScan: forceFullScan,
         checkpoint: checkpoint,
         onProgress: onProgress,
+        onOutput: onOutput,
       );
     }
     if (connection.protocol == NetworkProtocol.http) {
@@ -227,6 +231,7 @@ class NetworkLibraryScanner {
     try {
       final writer = await _openOutput(file);
       output = writer;
+      onOutput?.call(file);
       // Bound both memory and uninterrupted work when metadata is cached.
       // Count UTF-16 characters, not bytes; oversized rows are written alone.
       const maxBufferedCharacters = 64 * 1024;
@@ -422,7 +427,9 @@ class NetworkLibraryScanner {
             } else {
               buffer.write(encodedRow);
               bufferedRows++;
-              if (bufferedRows >= maxBufferedRows) await flush();
+              // The first songs of a slow share are written sooner.
+              final step = written < maxBufferedRows ? 16 : maxBufferedRows;
+              if (bufferedRows >= step) await flush();
             }
             written++;
           }

@@ -56,6 +56,7 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
     required bool forceFullScan,
     required Future<void> Function() checkpoint,
     required void Function(int processed, int errors, String name) onProgress,
+    void Function(File output)? onOutput,
   }) async {
     final scanner = NetworkLibraryScanner(
       storage: _networkStorage,
@@ -102,11 +103,35 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
         forceFullScan: forceFullScan,
         checkpoint: checkpoint,
         onProgress: onProgress,
+        onOutput: onOutput,
       );
     } finally {
       if (identical(_networkScanner, scanner)) _networkScanner = null;
     }
   }
+
+  /// Whether the Library holds none of [sourceId]'s songs yet, or only those
+  /// its unfinished first scan stored.
+  Future<bool> _awaitsFirstScan(String sourceId) async =>
+      isLocalLibrarySourcePartial(await _prefs, sourceId) ||
+      await _db.getSourceCount(sourceId) == 0;
+
+  /// Stores the songs of [sourceId]'s first scan as it finds them.
+  LibraryScanIntake _firstScanIntake(String sourceId) => LibraryScanIntake(
+    store: (rows) async {
+      if (_scanCancelRequested || !ref.mounted) return;
+      // Marked first: a scan cut short is run again in full.
+      await markLocalLibrarySourcePartial(
+        await _prefs,
+        sourceId,
+        partial: true,
+      );
+      await _db.upsertBatchExcludingHistory(rows, sourceId: sourceId);
+    },
+    onStored: () async {
+      if (ref.mounted) await _refreshSummaryFromStorage();
+    },
+  );
 
   Future<({int inserted, int skipped})?> _replaceFromFullScanStream({
     required String sourceId,
@@ -114,9 +139,35 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
     required bool isSaf,
     required bool forceFullScan,
   }) async {
-    if (_scanCancelRequested) return null;
+    final intake = !forceFullScan && await _awaitsFirstScan(sourceId)
+        ? _firstScanIntake(sourceId)
+        : null;
+    if (_scanCancelRequested || !ref.mounted) return null;
+    _scanIntake = intake;
+    try {
+      return await _importFullScan(
+        sourceId: sourceId,
+        folderPath: folderPath,
+        isSaf: isSaf,
+        forceFullScan: forceFullScan,
+        intake: intake,
+      );
+    } finally {
+      await intake?.close();
+      if (identical(_scanIntake, intake)) _scanIntake = null;
+    }
+  }
+
+  Future<({int inserted, int skipped})?> _importFullScan({
+    required String sourceId,
+    required String folderPath,
+    required bool isSaf,
+    required bool forceFullScan,
+    required LibraryScanIntake? intake,
+  }) async {
     final progressClock = Stopwatch()..start();
     var lastProgressMs = -250;
+    var networkOutput = '';
     final scanFile = folderPath.startsWith('network://')
         ? await _scanNetworkFolder(
             folderPath,
@@ -132,11 +183,13 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
                 throw StateError('Network library scan cancelled');
               }
             },
+            onOutput: (output) => networkOutput = output.path,
             onProgress: (processed, errors, name) {
               if (!ref.mounted) return;
               final elapsedMs = progressClock.elapsedMilliseconds;
               if (elapsedMs - lastProgressMs < 250) return;
               lastProgressMs = elapsedMs;
+              intake?.follow(networkOutput, processed);
               state = state.copyWith(
                 scannedFiles: processed,
                 scanErrorCount: errors,
@@ -171,6 +224,8 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
           );
     var ingested = false;
     try {
+      // The import replaces what the steps stored, so it follows the last one.
+      await intake?.close();
       if (_scanCancelRequested) return null;
       await _endPauseForFinalization();
       state = state.copyWith(
@@ -191,6 +246,11 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
         '(${result.skipped} downloads excluded)',
       );
       ingested = true;
+      await markLocalLibrarySourcePartial(
+        await _prefs,
+        sourceId,
+        partial: false,
+      );
       return result;
     } finally {
       if (ingested || folderPath.startsWith('network://')) {
@@ -275,6 +335,7 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
         scanWasCancelled: false,
         scanningSourceId: activeSourceId,
       );
+      _songsBeforeScan = state.totalCount;
       _resetScanNotificationTracking();
       // Hold before the first progress notification so Android shows a single
       // foreground-service notification; released in the final cleanup below.
@@ -327,7 +388,7 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
       final useStreamingFullScan =
           effectiveFolderPath.startsWith('network://') ||
           forceFullScan ||
-          await _db.getSourceCount(activeSourceId) == 0;
+          await _awaitsFirstScan(activeSourceId);
       if (useStreamingFullScan) {
         if (await _sourceForScan(activeSourceId) == null ||
             !ref.mounted ||
@@ -369,6 +430,9 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
           _log.i('Skipped $skippedDownloads files already in download history');
         }
         if (forceFullScan) {
+          if (skippedDownloads > 0) {
+            DownloadedEmbeddedCoverResolver.recheckAfterFullScan();
+          }
           // A forced scan rewrites thumbnails under their existing paths.
           PaintingBinding.instance.imageCache
             ..clear()
@@ -500,6 +564,7 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
         if (nativeIngestion && result['committed'] != true) {
           throw StateError('Native Library scan did not commit its index');
         }
+        _filesRead += scannedCount;
 
         _log.i(
           'Incremental result: $scannedCount scanned, '
@@ -716,6 +781,7 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
       totalTracks: state.totalCount,
       excludedDownloadedCount: skippedDownloads,
       errorCount: state.scanErrorCount,
+      newSongs: max(0, state.totalCount - _songsBeforeScan),
     );
   }
 
@@ -784,6 +850,10 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
     final totalFiles = (progress['total_files'] as num?)?.toInt() ?? 0;
     final scannedFiles = (progress['scanned_files'] as num?)?.toInt() ?? 0;
     final errorCount = (progress['error_count'] as num?)?.toInt() ?? 0;
+    _scanIntake?.follow(
+      progress['partial_output'] as String? ?? '',
+      scannedFiles,
+    );
 
     final shouldUpdateState =
         state.scanProgress != displayProgress ||
@@ -926,18 +996,35 @@ extension _LocalLibraryScan on LocalLibraryNotifier {
     required int totalTracks,
     required int excludedDownloadedCount,
     required int errorCount,
+    required int newSongs,
   }) async {
     try {
+      final covers = newSongs == 0
+          ? const <String>[]
+          : await _newestCovers(newSongs);
       await _queueScanNotification(
         () => _notificationService.showLibraryScanComplete(
           totalTracks: totalTracks,
           excludedDownloadedCount: excludedDownloadedCount,
           errorCount: errorCount,
+          newSongs: newSongs,
+          covers: covers,
         ),
       );
     } catch (e) {
       _log.w('Failed to show scan complete notification: $e');
     }
+  }
+
+  /// The covers of the newest [songs], each once.
+  Future<List<String>> _newestCovers(int songs) async {
+    final rows = await _db.getQueueTrackPage(
+      QueueLibraryDbQuery(source: 'local', limit: min(songs, 40)),
+    );
+    return {
+      for (final row in rows)
+        ?UnifiedLibraryItem.fromQueueRow(row)?.localCoverPath,
+    }.take(3).toList();
   }
 
   Future<void> _showScanFailedNotification(String message) async {

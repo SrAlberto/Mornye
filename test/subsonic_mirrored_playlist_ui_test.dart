@@ -122,6 +122,12 @@ void main() {
     await open(tester, _mirroredId);
     await openMoreMenu(tester);
 
+    // Material keeps the ways to send on a page of their own.
+    if (find.text('Send and share').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Send and share'));
+      await tester.pumpAndSettle();
+    }
+
     // Playing and exporting stay; every edit is gone.
     expect(find.text('Export as M3U8'), findsOneWidget);
     expect(find.text('Rename playlist'), findsNothing);
