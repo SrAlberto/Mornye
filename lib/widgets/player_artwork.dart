@@ -126,7 +126,7 @@ class PlayerArtwork extends StatelessWidget {
   Widget build(BuildContext context) {
     final animation = trackAnimation;
     if (animation != null &&
-        !MediaQuery.disableAnimationsOf(context) &&
+        !MaterialMotionScope.reduced(context) &&
         TickerMode.valuesOf(context).enabled) {
       return Consumer(
         builder: (context, ref, _) {
@@ -151,7 +151,7 @@ class PlayerArtwork extends StatelessWidget {
     final motion = crossfade;
     if (motion != null &&
         motion.duration > Duration.zero &&
-        !MediaQuery.disableAnimationsOf(context)) {
+        !MaterialMotionScope.reduced(context)) {
       return _ArtworkCrossfade(
         artUri: artUri,
         motion: motion,
@@ -248,10 +248,16 @@ class _LateCover extends StatefulWidget {
     required this.child,
   });
 
-  static AppMotionSpec fadeOf(BuildContext context) => AppMotion.effectsFast(
-    context,
-    const AppMotionSpec(Duration(milliseconds: 150), Curves.easeOut),
-  );
+  static AppMotionSpec fadeOf(BuildContext context) {
+    if (MaterialMotionScope.reduced(context) ||
+        !TickerMode.valuesOf(context).enabled) {
+      return const AppMotionSpec(Duration.zero, Curves.linear);
+    }
+    return AppMotion.effectsFast(
+      context,
+      const AppMotionSpec(Duration(milliseconds: 150), Curves.easeOut),
+    );
+  }
 
   final bool shown;
   final Widget? waiting;
@@ -263,40 +269,58 @@ class _LateCover extends StatefulWidget {
 
 class _LateCoverState extends State<_LateCover>
     with SingleTickerProviderStateMixin {
-  late final _fade = AnimationController(
-    vsync: this,
-    value: widget.shown ? 1 : 0,
-  );
+  // A cover decoded before its first frame never needs a clock.
+  late final AnimationController? _fade = widget.shown
+      ? null
+      : AnimationController(vsync: this);
   late Widget? _waiting = widget.waiting;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final fade = _fade;
+    if (fade != null &&
+        fade.isAnimating &&
+        _LateCover.fadeOf(context).duration == Duration.zero) {
+      _waiting = null;
+      fade.value = 1;
+    }
+  }
 
   @override
   void didUpdateWidget(_LateCover oldWidget) {
     super.didUpdateWidget(oldWidget);
     _waiting = widget.waiting ?? _waiting;
-    if (!widget.shown || _fade.value > 0 || _fade.isAnimating) return;
+    final fade = _fade;
+    if (!widget.shown || fade == null || fade.value > 0 || fade.isAnimating) {
+      return;
+    }
     final motion = _LateCover.fadeOf(context);
-    if (motion.duration == Duration.zero ||
-        !TickerMode.valuesOf(context).enabled) {
-      _fade.value = 1;
+    if (motion.duration == Duration.zero) {
+      _waiting = null;
+      fade.value = 1;
     } else {
       unawaited(
-        _fade
+        fade
             .animateTo(1, duration: motion.duration, curve: motion.curve)
             .orCancel
-            .then((_) => setState(() => _waiting = null), onError: (_) {}),
+            .then((_) {
+              if (mounted) setState(() => _waiting = null);
+            }, onError: (_) {}),
       );
     }
   }
 
   @override
   void dispose() {
-    _fade.dispose();
+    _fade?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final done = _fade.isCompleted;
+    final fade = _fade;
+    final done = fade == null || fade.isCompleted;
     final waiting = widget.waiting ?? (done ? null : _waiting);
     if (done && waiting == null) return widget.child;
     return Stack(
@@ -306,7 +330,7 @@ class _LateCoverState extends State<_LateCover>
         ?waiting,
         done
             ? widget.child
-            : FadeTransition(opacity: _fade, child: widget.child),
+            : FadeTransition(opacity: fade, child: widget.child),
       ],
     );
   }
@@ -330,6 +354,8 @@ class _ArtworkLayer {
   bool swaps;
   final key = UniqueKey();
   bool shown = false;
+  // A return can start while the picture is still growing at full opacity.
+  double fadeEnd = 0;
 }
 
 /// Keeps the previous cover under the new one until the new one has a frame,
@@ -359,14 +385,20 @@ class _ArtworkCrossfade extends StatefulWidget {
 
 class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     with TickerProviderStateMixin {
-  /// Bottom to top; the last is the current cover. A cover still fading in
-  /// when the next one arrives keeps fading from where it is, so a skip in
-  /// the middle of a fade never jumps.
-  late final _layers = [_ArtworkLayer(widget.artUri, _opacity(1), first: true)];
-  _ArtworkLayer get _current => _layers.last;
+  /// Bottom to top. Going back to a visible cover can leave another one
+  /// fading out over it. Keep the paint order while the mix reverses.
+  late _ArtworkLayer _current = _ArtworkLayer(
+    widget.artUri,
+    _opacity(1),
+    first: true,
+  );
+  late final _layers = [_current];
 
-  /// The opaque base, one cover still fading in and the newest one.
+  /// Decode at most the opaque base and two covers fading over it.
+  /// A fourth request waits without mounting an image.
   static const _maxLayers = 3;
+
+  bool get _waiting => _layers.length > _maxLayers;
 
   /// One linear timeline per cover: the fade and the growth each run their
   /// own curve over their own share of it.
@@ -375,13 +407,24 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     return scale > widget.motion.duration ? scale : widget.motion.duration;
   }
 
-  Animation<double> _part(_ArtworkLayer layer, AppMotionSpec motion) {
+  double _share(AppMotionSpec motion) {
     final total = _total.inMicroseconds;
-    final share = total == 0 ? 1.0 : motion.duration.inMicroseconds / total;
-    return layer.opacity.drive(
-      CurveTween(curve: Interval(0, share, curve: motion.curve)),
-    );
+    return total == 0 ? 1.0 : motion.duration.inMicroseconds / total;
   }
+
+  Animation<double> _part(
+    _ArtworkLayer layer,
+    AppMotionSpec motion,
+    double end,
+  ) => layer.opacity.drive(
+    CurveTween(curve: Interval(0, end, curve: motion.curve)),
+  );
+
+  Animation<double> _fade(_ArtworkLayer layer) => _part(
+    layer,
+    widget.motion,
+    math.max(layer.fadeEnd, _share(widget.motion)),
+  );
 
   AnimationController _opacity(double value) =>
       AnimationController(vsync: this, value: value, duration: _total);
@@ -397,7 +440,24 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     _onScreen = TickerMode.valuesOf(context).enabled;
     // Image stops listening while hidden. The first frame on return can be
     // a decode started before the mini player went under the full player.
-    if (!_onScreen) _current.swaps = true;
+    if (!_onScreen) {
+      _current.swaps = true;
+      if (_current.shown && _layers.length > 1) {
+        _settle();
+      } else if (_waiting) {
+        _makeRoom();
+      }
+    }
+  }
+
+  void _settle() {
+    for (final layer in _layers) {
+      if (layer != _current) layer.opacity.dispose();
+    }
+    _layers
+      ..clear()
+      ..add(_current);
+    _current.opacity.value = 1;
   }
 
   @override
@@ -406,33 +466,62 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     if (widget.artUri == _current.uri) return;
     // A cover that never showed is dropped, so rapid skips fade from the
     // last cover on screen rather than from a placeholder.
-    if (!_current.shown && _layers.length > 1) {
+    if (!_layers.last.shown && _layers.length > 1) {
       _layers.removeLast().opacity.dispose();
     }
-    if (_layers.length >= _maxLayers) {
-      // Skips faster than a fade: settle the newest cover on screen into
-      // the base before the next one fades in over it.
-      final base = _current..opacity.value = 1;
-      for (final layer in _layers.take(_layers.length - 1)) {
-        layer.opacity.dispose();
+    for (final layer in _layers) {
+      if (layer.uri != widget.artUri) continue;
+      _current = layer;
+      if (!layer.shown) {
+        _showWhenUnavailable(layer);
+      } else if (!_onScreen) {
+        _settle();
+      } else {
+        _reveal(layer);
       }
-      _layers
-        ..clear()
-        ..add(base);
+      return;
     }
-    _layers.add(_ArtworkLayer(widget.artUri, _opacity(0), swaps: !_onScreen));
-    _showWhenUnavailable(_current);
+    _current = _ArtworkLayer(widget.artUri, _opacity(0), swaps: !_onScreen);
+    _layers.add(_current);
+    if (_waiting) {
+      _makeRoom();
+    } else {
+      _showWhenUnavailable(_current);
+    }
+  }
+
+  // Finish the smallest change first. At most a third of the mix needs
+  // to leave before the next image can take its place. Never promote a
+  // barely visible image to full opacity just because the stack is full.
+  void _makeRoom() {
+    final top = _fade(_layers[2]).value;
+    final middle = _fade(_layers[1]).value;
+    final visibleMiddle = (1 - top) * middle;
+    final visibleBase = (1 - top) * (1 - middle);
+    final least = math.min(top, math.min(visibleMiddle, visibleBase));
+    final duration = _onScreen ? widget.motion.duration * least : Duration.zero;
+    if (least == visibleBase) {
+      _advance(_layers[1], duration: duration);
+    } else {
+      _retreat(_layers[least == top ? 2 : 1], duration: duration);
+    }
   }
 
   /// Covers under a fully faded-in one no longer show.
   void _dropBelow(_ArtworkLayer layer) {
     final index = _layers.indexOf(layer);
-    if (index <= 0) return;
+    if (index <= 0 || index > _layers.indexOf(_current)) return;
+    _discard(0, index);
+  }
+
+  void _discard(int start, int end) {
     setState(() {
-      for (final hidden in _layers.take(index)) {
+      final wasWaiting = _waiting;
+      for (final hidden in _layers.getRange(start, end)) {
         hidden.opacity.dispose();
       }
-      _layers.removeRange(0, index);
+      _layers.removeRange(start, end);
+      if (wasWaiting) _showWhenUnavailable(_current);
     });
   }
 
@@ -461,16 +550,42 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     // Runs during build: start the fade once this frame is done.
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_layers.contains(layer)) return;
-      if (layer.swaps) {
-        layer.opacity.value = 1;
-        _dropBelow(layer);
+      if (layer == _current && layer.swaps) {
+        setState(_settle);
         return;
       }
-      final fade = layer.opacity.animateTo(1);
-      fade.whenCompleteOrCancel(() {
-        if (!mounted || !_layers.contains(layer)) return;
-        if (layer.opacity.isCompleted) _dropBelow(layer);
-      });
+      _reveal(layer);
+    });
+  }
+
+  void _reveal(_ArtworkLayer layer) {
+    final index = _layers.indexOf(layer);
+    if (index > _layers.indexOf(_current)) return;
+    if (layer == _current) {
+      for (final above in _layers.skip(index + 1)) {
+        _retreat(above);
+      }
+    }
+    _advance(layer);
+  }
+
+  void _retreat(_ArtworkLayer layer, {Duration? duration}) {
+    final progress = layer.opacity.value;
+    layer.fadeEnd = math.max(layer.fadeEnd, progress);
+    final span = math.max(layer.fadeEnd, _share(widget.motion));
+    duration ??= widget.motion.duration * (progress / span);
+    layer.opacity.animateBack(0, duration: duration).whenCompleteOrCancel(() {
+      if (!mounted || layer == _current) return;
+      final index = _layers.indexOf(layer);
+      if (index > 0 && layer.opacity.isDismissed) _discard(index, index + 1);
+    });
+  }
+
+  void _advance(_ArtworkLayer layer, {Duration? duration}) {
+    if (layer.opacity.isCompleted) return;
+    layer.opacity.animateTo(1, duration: duration).whenCompleteOrCancel(() {
+      if (!mounted || !_layers.contains(layer)) return;
+      if (layer.opacity.isCompleted) _dropBelow(layer);
     });
   }
 
@@ -494,13 +609,14 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
         scale: _part(
           layer,
           scale,
+          _share(scale),
         ).drive(Tween(begin: PlayerArtwork._grownFrom, end: 1.0)),
         child: child,
       );
     }
     return KeyedSubtree(
       key: layer.key,
-      child: FadeTransition(opacity: _part(layer, widget.motion), child: child),
+      child: FadeTransition(opacity: _fade(layer), child: child),
     );
   }
 
@@ -508,7 +624,9 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
   Widget build(BuildContext context) {
     return Stack(
       fit: StackFit.expand,
-      children: [for (final layer in _layers) _build(context, layer)],
+      children: [
+        for (final layer in _layers.take(_maxLayers)) _build(context, layer),
+      ],
     );
   }
 }

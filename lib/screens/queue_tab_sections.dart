@@ -62,8 +62,16 @@ String _sectionInitial(String text) {
 const _alphabeticalSorts = {'a-z', 'z-a'};
 const _artistSorts = {'artist-asc', 'artist-desc'};
 const _albumSorts = {'album-asc', 'album-desc'};
-const _dateSorts = {'latest', 'oldest'};
+const _addedSorts = {'latest', 'oldest'};
+const _modifiedSorts = {'modified-newest', 'modified-oldest'};
+const _dateSorts = {..._addedSorts, ..._modifiedSorts};
 const _releaseSorts = {'release-newest', 'release-oldest'};
+
+/// Orders by a file's size or date or a release year, which playlists lack.
+bool _songOnlySort(String mode) =>
+    mode.startsWith('size-') ||
+    mode.startsWith('year-') ||
+    _modifiedSorts.contains(mode);
 
 extension _QueueTabSections on _QueueTabState {
   Iterable<String> get _availableLibrarySortModes {
@@ -73,9 +81,7 @@ extension _QueueTabSections on _QueueTabState {
       return [...librarySortModes, ...librarySongColumnSortModes];
     }
     return mode == 'playlists'
-        ? librarySortModes.where(
-            (sort) => !sort.startsWith('size-') && !sort.startsWith('year-'),
-          )
+        ? librarySortModes.where((sort) => !_songOnlySort(sort))
         : librarySortModes;
   }
 
@@ -89,7 +95,9 @@ extension _QueueTabSections on _QueueTabState {
           : l10n.desktopTableSortedDescending(label);
     }
     return switch (mode) {
-      'oldest' => l10n.libraryFilterSortOldest,
+      'oldest' => l10n.librarySortAddedOldest,
+      'modified-newest' => l10n.librarySortModifiedNewest,
+      'modified-oldest' => l10n.librarySortModifiedOldest,
       'size-desc' => l10n.libraryFilterSortSizeLargest,
       'size-asc' => l10n.libraryFilterSortSizeSmallest,
       'a-z' => l10n.searchSortTitleAZ,
@@ -104,26 +112,61 @@ extension _QueueTabSections on _QueueTabState {
       'release-oldest' => l10n.searchSortDateOldest,
       'genre-asc' => l10n.libraryFilterSortGenreAsc,
       'genre-desc' => l10n.libraryFilterSortGenreDesc,
-      _ => l10n.libraryFilterSortLatest,
+      _ => l10n.librarySortAddedNewest,
     };
   }
 
+  /// The name of the order [mode] and the way it runs: "Title" and "A-Z".
+  ({String name, String way}) _sortParts(BuildContext context, String mode) {
+    final l10n = context.l10n;
+    if (librarySongColumnSortModes.contains(mode)) {
+      return (
+        name: trackTableColumnLabel(context, _songTableSorts[mode]!.column),
+        way: librarySortAscends(mode)
+            ? l10n.librarySortAscending
+            : l10n.librarySortDescending,
+      );
+    }
+    final label = _sortLabel(context, mode);
+    final (:name, :way) = splitLibrarySortLabel(label);
+    return (name: name, way: way ?? label);
+  }
+
+  /// A shorter name of an order by date, for a header without room.
+  String? _shortSortLabel(BuildContext context, String mode) => switch (mode) {
+    'latest' => context.l10n.libraryFilterSortLatest,
+    'oldest' => context.l10n.libraryFilterSortOldest,
+    'modified-newest' || 'modified-oldest' => context.l10n.libraryDateModified,
+    _ => null,
+  };
+
+  /// The date of [item] that the current order goes by.
+  DateTime _sortDate(UnifiedLibraryItem item, [String? sort]) =>
+      _modifiedSorts.contains(sort ?? _sortMode)
+      ? item.modifiedAt ?? item.addedAt
+      : item.addedAt;
+
   /// Section label of [item] under the current sort, or null when the sort
   /// has no readable sections (genre and release dates are not loaded).
-  String? _trackSectionLabel(BuildContext context, UnifiedLibraryItem item) {
-    if (_alphabeticalSorts.contains(_sortMode)) {
+  String? _trackSectionLabel(
+    BuildContext context,
+    UnifiedLibraryItem item, [
+    String? sort,
+  ]) {
+    final mode = sort ?? _sortMode;
+    if (_alphabeticalSorts.contains(mode)) {
       return _sectionInitial(item.trackName);
     }
-    if (_artistSorts.contains(_sortMode)) {
+    if (_artistSorts.contains(mode)) {
       return _sectionInitial(item.artistName);
     }
-    if (_albumSorts.contains(_sortMode)) {
+    if (_albumSorts.contains(mode)) {
       return _sectionInitial(item.albumName);
     }
-    if (_dateSorts.contains(_sortMode)) {
-      return _arrivalLabel(context, item.addedAt);
+    if (_dateSorts.contains(mode)) {
+      return _arrivalLabel(context, _sortDate(item, mode));
     }
-    if (_releaseSorts.contains(_sortMode)) {
+    if (_releaseSorts.contains(mode)) {
       return _releaseSectionLabel(context, item);
     }
     return null;
@@ -175,17 +218,32 @@ extension _QueueTabSections on _QueueTabState {
     final locale = Localizations.localeOf(context).toLanguageTag();
     // Today's songs are yesterday's after midnight.
     final day = DateUtils.dateOnly(DateTime.now());
-    if (identical(items, _sectionItems) &&
-        _sortMode == _sectionSort &&
-        locale == _sectionLocale &&
-        day == _sectionDay) {
-      return _cachedTrackSections;
+    final sort = _sortMode;
+    final previous = _sectionItems;
+    final sameOrder =
+        sort == _sectionSort && locale == _sectionLocale && day == _sectionDay;
+    if (sameOrder && identical(items, previous)) return _cachedTrackSections;
+    // The pager appends the next page to the existing item objects.
+    // Verify the entire prefix so a refresh or a tag edit starts over.
+    var offset = 0;
+    if (sameOrder && previous != null && previous.length <= items.length) {
+      while (offset < previous.length &&
+          identical(previous[offset], items[offset])) {
+        offset++;
+      }
+      if (offset != previous.length) offset = 0;
     }
     final sections = <_LibrarySection>[];
     String? label;
     var start = 0;
-    for (var i = 0; i < items.length; i++) {
-      final next = _trackSectionLabel(context, items[i]) ?? '';
+    if (offset > 0) {
+      sections.addAll(_cachedTrackSections);
+      final tail = sections.removeLast();
+      start = tail.start;
+      label = tail.label;
+    }
+    for (var i = offset; i < items.length; i++) {
+      final next = _trackSectionLabel(context, items[i], sort) ?? '';
       if (i == 0) {
         label = next;
       } else if (next != label) {
@@ -198,7 +256,7 @@ extension _QueueTabSections on _QueueTabState {
       sections.add(_LibrarySection(label!, start, items.length));
     }
     _sectionItems = items;
-    _sectionSort = _sortMode;
+    _sectionSort = sort;
     _sectionLocale = locale;
     _sectionDay = day;
     return _cachedTrackSections = sections;
@@ -243,6 +301,17 @@ extension _QueueTabSections on _QueueTabState {
     ),
   );
 
+  /// Every order once: the current one as it runs, the others as they start.
+  List<String> get _sortChoices =>
+      librarySortChoices(_availableLibrarySortModes, _sortMode);
+
+  /// What choosing [mode] sorts by: the current order runs the other way.
+  String _sortAfter(String mode) {
+    if (mode != _sortMode) return mode;
+    final (start, turned) = librarySortWays(mode);
+    return mode == start ? turned : start;
+  }
+
   void _setSortMode(String mode) {
     if (mode == _sortMode || !mounted) return;
     _restackCovers(expectsChange: true, () {
@@ -253,8 +322,8 @@ extension _QueueTabSections on _QueueTabState {
     });
   }
 
-  /// The sort modes as a checked menu below the sort button, on desktop.
-  /// [anchor] is the button when [context] is not.
+  /// The orders as a checked menu below the sort button, on desktop; the
+  /// checked one turns round. [anchor] is the button when [context] is not.
   bool _showSortMenu(BuildContext context, {BuildContext? anchor}) {
     final position = isDesktopPlatform
         ? contextMenuPositionBelow(anchor ?? context)
@@ -265,7 +334,7 @@ extension _QueueTabSections on _QueueTabState {
       position: position,
       groups: [
         [
-          for (final mode in _availableLibrarySortModes)
+          for (final mode in _sortChoices)
             ContextMenuAction(
               icon: switch (mode) {
                 'a-z' || 'z-a' => Icons.sort_by_alpha,
@@ -279,11 +348,22 @@ extension _QueueTabSections on _QueueTabState {
                 'quality-asc' || 'quality-desc' => Icons.high_quality_outlined,
                 'favorite-asc' || 'favorite-desc' => Icons.star_border,
                 'size-desc' || 'size-asc' => Icons.storage_outlined,
+                'modified-newest' ||
+                'modified-oldest' => Icons.edit_calendar_outlined,
                 _ => Icons.schedule,
               },
-              label: _sortLabel(context, mode),
+              // Mornye checks at the row's start and names the way itself.
+              label: mode == _sortMode && context.isMornye
+                  ? _sortLabel(context, mode)
+                  : _sortParts(context, mode).name,
               checked: mode == _sortMode,
-              onSelected: () => _setSortMode(mode),
+              way: mode == _sortMode
+                  ? (
+                      name: _sortParts(context, mode).way,
+                      ascending: librarySortAscends(mode),
+                    )
+                  : null,
+              onSelected: () => _setSortMode(_sortAfter(mode)),
             ),
         ],
       ],
@@ -493,7 +573,7 @@ extension _QueueTabSections on _QueueTabState {
         tonal: true,
         onPressed: onPressed,
       );
-      final edge = 16 + wideListInset(context);
+      final edge = touchPageMargin(context) + wideListInset(context);
       return Padding(
         padding: EdgeInsets.fromLTRB(edge, 8, edge, 0),
         child: isDesktopPlatform
@@ -553,19 +633,16 @@ extension _QueueTabSections on _QueueTabState {
 
   Widget _sortSheetChoices(BuildContext sheetContext) => SettingsGroup(
     children: [
-      for (final mode in _availableLibrarySortModes)
+      for (final mode in _sortChoices)
         if (sheetContext.isMornye)
           SettingsItem(
-            title: _sortLabel(sheetContext, mode),
+            title: _sortParts(sheetContext, mode).name,
             selected: mode == _sortMode,
             trailing: mode == _sortMode
-                ? AppIcon(
-                    Icons.check,
-                    color: Theme.of(sheetContext).colorScheme.primary,
-                  )
+                ? _sortWay(sheetContext, mode)
                 : const SizedBox.shrink(),
-            showDivider: mode != _availableLibrarySortModes.last,
-            onTap: () => Navigator.pop(sheetContext, mode),
+            showDivider: mode != _sortChoices.last,
+            onTap: () => Navigator.pop(sheetContext, _sortAfter(mode)),
           )
         else
           ListTile(
@@ -575,22 +652,46 @@ extension _QueueTabSections on _QueueTabState {
               horizontal: sheetContext.tokens.rowPaddingH,
             ),
             titleTextStyle: Theme.of(sheetContext).textTheme.bodyLarge,
-            title: Text(_sortLabel(sheetContext, mode)),
+            title: Text(_sortParts(sheetContext, mode).name),
             selected: mode == _sortMode,
-            trailing: mode == _sortMode
-                ? AppIcon(
-                    Icons.check,
-                    color: Theme.of(sheetContext).colorScheme.primary,
-                  )
-                : null,
-            onTap: () => Navigator.pop(sheetContext, mode),
+            trailing: mode == _sortMode ? _sortWay(sheetContext, mode) : null,
+            onTap: () => Navigator.pop(sheetContext, _sortAfter(mode)),
           ),
     ],
   );
 
+  /// The way the current order runs, at the end of its row.
+  Widget _sortWay(BuildContext context, String mode) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.primary;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: MediaQuery.widthOf(context) * 0.45),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: context.tokens.gapSm,
+        children: [
+          Flexible(
+            child: Text(
+              _sortParts(context, mode).way,
+              textAlign: TextAlign.end,
+              style: theme.textTheme.bodyMedium?.copyWith(color: color),
+            ),
+          ),
+          AppIcon(
+            librarySortAscends(mode)
+                ? Icons.arrow_upward
+                : Icons.arrow_downward,
+            size: 20,
+            color: color,
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Albums | Singles switch at the top of the Albums page.
   Widget _buildAlbumsModeToggle(BuildContext context) {
-    final inset = 16 + wideListInset(context);
+    final inset = touchPageMargin(context) + wideListInset(context);
     return Padding(
       padding: EdgeInsetsDirectional.fromSTEB(inset, 8, inset, 0),
       child: Align(

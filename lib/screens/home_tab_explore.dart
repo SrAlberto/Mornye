@@ -730,7 +730,7 @@ extension _HomeTabExploreUI on _HomeTabState {
                           height: 64,
                           color: colorScheme.surfaceContainerHighest,
                           child: Icon(
-                            Icons.music_note,
+                            context.adaptiveIcon(Icons.music_note),
                             color: colorScheme.onSurfaceVariant,
                           ),
                         ),
@@ -769,7 +769,10 @@ extension _HomeTabExploreUI on _HomeTabState {
             AppSheetOptions(
               children: [
                 ListTile(
-                  leading: Icon(Icons.download, color: colorScheme.primary),
+                  leading: Icon(
+                    context.adaptiveIcon(Icons.download),
+                    color: colorScheme.primary,
+                  ),
                   title: Text(context.l10n.downloadTitle),
                   onTap: () {
                     Navigator.pop(context);
@@ -778,7 +781,7 @@ extension _HomeTabExploreUI on _HomeTabState {
                 ),
                 ListTile(
                   leading: Icon(
-                    Icons.album,
+                    context.adaptiveIcon(Icons.album),
                     color: colorScheme.onSurfaceVariant,
                   ),
                   title: Text(context.l10n.homeGoToAlbum),
@@ -997,12 +1000,9 @@ extension _HomeTabExploreUI on _HomeTabState {
                           // The whole tile is the cover's blur, so the sharp
                           // cover dissolves into itself.
                           Positioned.fill(
-                            child: ImageFiltered(
-                              imageFilter: ui.ImageFilter.blur(
-                                sigmaX: 28,
-                                sigmaY: 28,
-                                tileMode: TileMode.clamp,
-                              ),
+                            child: SettledBlur(
+                              sigma: 28,
+                              tileMode: TileMode.clamp,
                               child: artwork,
                             ),
                           ),
@@ -1116,12 +1116,14 @@ extension _HomeTabExploreUI on _HomeTabState {
         return;
       }
 
-      pushPage<void>(
-        context,
-        (context) => ExtensionAlbumScreen(
+      unawaited(
+        navigateToAlbum(
+          context,
+          askFirst: true,
           extensionId: extensionId,
           albumId: item.albumId!,
           albumName: item.albumName ?? '',
+          artistName: item.artists,
           coverUrl: item.coverUrl,
           previewCacheWidth: previewCacheWidth,
         ),
@@ -1301,7 +1303,10 @@ class _ExploreSectionPage extends StatelessWidget {
     final cover = item.coverUrl;
     Widget fallback() => ColoredBox(
       color: colorScheme.surfaceContainerHighest,
-      child: Icon(Icons.music_note, color: colorScheme.onSurfaceVariant),
+      child: Icon(
+        context.adaptiveIcon(Icons.music_note),
+        color: colorScheme.onSurfaceVariant,
+      ),
     );
     return Builder(
       builder: (itemContext) => InkWell(

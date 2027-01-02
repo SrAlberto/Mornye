@@ -34,6 +34,11 @@ class PictureCanvas {
   final type = PictureType();
 
   late Canvas canvas;
+
+  /// Lower edge of the caller's clip in picture coordinates. The miniature
+  /// app can run well below it, especially on the Settings grid.
+  double visibleBottom = double.infinity;
+
   PictureLook look = PictureLook(
     scheme: ColorScheme.fromSeed(seedColor: const Color(0xFF808080)),
     fontFamily: null,
@@ -545,14 +550,43 @@ class PictureCanvas {
       ..save()
       ..translate(x, y)
       ..scale(half / 100)
-      ..clipRRect(_rounded(corner / half * 100))
-      ..drawImageRect(
-        image,
-        Offset.zero & Size.square(side.toDouble()),
-        _whole,
-        Paint()..color = Color.fromRGBO(0, 0, 0, _alpha),
-      )
-      ..restore();
+      ..clipRRect(_rounded(corner / half * 100));
+    this.image(image, _whole);
+    canvas.restore();
+  }
+
+  /// Fills [box] with [image].
+  void image(
+    ui.Image image,
+    Rect box, {
+    FilterQuality quality = FilterQuality.none,
+  }) => canvas.drawImageRect(
+    image,
+    Offset.zero & Size(image.width.toDouble(), image.height.toDouble()),
+    box,
+    Paint()
+      ..filterQuality = quality
+      ..color = Color.fromRGBO(0, 0, 0, _alpha),
+  );
+
+  /// What [draw] paints at its full strength, on [width] by [height] pixels.
+  /// Null until Android has a surface.
+  ui.Image? still(int width, int height, VoidCallback draw) {
+    if (!RasterSnapshots.ready) return null;
+    final recorder = ui.PictureRecorder();
+    final (page, alpha) = (canvas, _alpha);
+    canvas = Canvas(recorder);
+    _alpha = 1;
+    try {
+      draw();
+    } finally {
+      canvas = page;
+      _alpha = alpha;
+    }
+    final drawn = recorder.endRecording();
+    final image = drawn.toImageSync(width, height);
+    drawn.dispose();
+    return image;
   }
 
   ({int index, int side, ColorScheme scheme, ui.Image image})? _coarse;
@@ -565,19 +599,13 @@ class PictureCanvas {
         known.scheme == scheme) {
       return known.image;
     }
-    if (!RasterSnapshots.ready) return null;
-    final recorder = ui.PictureRecorder();
-    final (page, alpha) = (canvas, _alpha);
-    canvas = Canvas(recorder)
-      ..scale(side / 200)
-      ..translate(100, 100);
-    _alpha = 1;
-    _paintCover(index);
-    canvas = page;
-    _alpha = alpha;
-    final drawn = recorder.endRecording();
-    final image = drawn.toImageSync(side, side);
-    drawn.dispose();
+    final image = still(side, side, () {
+      canvas
+        ..scale(side / 200)
+        ..translate(100, 100);
+      _paintCover(index);
+    });
+    if (image == null) return null;
     known?.image.dispose();
     _coarse = (index: index, side: side, scheme: scheme, image: image);
     return image;

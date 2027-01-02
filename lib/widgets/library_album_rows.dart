@@ -21,6 +21,7 @@ import 'package:mornye/services/album_gap_fill.dart';
 import 'package:mornye/services/batch_metadata_re_enrich.dart';
 import 'package:mornye/services/batch_track_actions.dart';
 import 'package:mornye/services/cover_cache_manager.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/album_quality.dart';
 import 'package:mornye/utils/cover_art_utils.dart';
@@ -167,7 +168,7 @@ class LibraryAlbumActions {
             subject: libraryTrackMenuSubject(
               context,
               items,
-              title: key.album,
+              title: libraryAlbumTitle(context, key.album),
               subtitle: key.artist,
             ),
             groups: [
@@ -198,10 +199,12 @@ Widget _albumImage(
 }) {
   Widget placeholder() => Container(
     color: colors.surfaceContainerHighest,
-    child: Icon(
-      Icons.album,
-      size: size == null ? 80 : 48,
-      color: colors.onSurfaceVariant,
+    child: Builder(
+      builder: (context) => Icon(
+        context.adaptiveIcon(Icons.album),
+        size: size == null ? 80 : 48,
+        color: colors.onSurfaceVariant,
+      ),
     ),
   );
   Widget loading() =>
@@ -257,7 +260,7 @@ class _AlbumSongRow extends LibraryTrackTableRow {
   final ValueChanged<int> play;
   final int index;
   late final _favorite = libraryCollectionsProvider.select(
-    (state) => state.containsLovedKey(item.collectionKey),
+    (state) => state.isLoved(item.toTrack()),
   );
   late final _button = Consumer(
     builder: (context, ref, _) {
@@ -397,7 +400,7 @@ mixin LibraryAlbumRows<W extends ConsumerStatefulWidget, T extends Object>
     _centeredCover = context.isMornye && motion == null && !isDesktopPlatform;
     final hasMotion = !allowMotion || motion != null;
     return AlbumDetailHeader(
-      title: key.album,
+      title: libraryAlbumTitle(context, key.album),
       immersive: motion != null,
       squareArtwork: motion == null,
       expandedHeight: calculateExpandedHeight(context),
@@ -691,7 +694,7 @@ mixin LibraryAlbumRows<W extends ConsumerStatefulWidget, T extends Object>
       allSelected: allSelected,
       onClose: exitSelectionMode,
       onToggleSelectAll: allSelected
-          ? exitSelectionMode
+          ? deselectAll
           : () => selectAll(slideSelectIds),
       bottomPadding: bottomPadding,
       albumDelete: true,

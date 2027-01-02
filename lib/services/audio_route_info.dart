@@ -28,14 +28,16 @@ AudioBitPerfectStatus audioBitPerfectStatus({
   double normalizationGain = 1,
   double tempo = 1,
   double softwareVolume = 1,
+  double usbSoftwareDb = 0,
   bool lossySource = false,
   bool resampled = false,
 }) {
   if (directActive) {
     if (lossySource) return AudioBitPerfectStatus.lossySource;
-    return resampled
-        ? AudioBitPerfectStatus.resampled
-        : AudioBitPerfectStatus.verified;
+    if (resampled) return AudioBitPerfectStatus.resampled;
+    return usbSoftwareDb == 0
+        ? AudioBitPerfectStatus.verified
+        : AudioBitPerfectStatus.processed;
   }
   if (!exclusiveActive) return AudioBitPerfectStatus.systemMixed;
   if ([
@@ -232,6 +234,10 @@ List<int> _ints(Object? value) => value is List
 
 const _channel = MethodChannel('com.zarz.mornye/audio_route');
 
+/// Android rounds to the current music route's steps and skips unchanged ones.
+Future<void> setAndroidMusicVolume(double fraction) =>
+    _channel.invokeMethod<void>('setMusicVolume', {'fraction': fraction});
+
 /// Reads the current route; [path] adds what the platform decoder sees for a
 /// local file. Returns null where the platform has no implementation.
 Future<AudioRouteInfo?> readAudioRouteInfo({String? path}) async {
@@ -253,6 +259,21 @@ Future<AudioRouteInfo?> readAudioRouteInfo({String? path}) async {
     return null;
   } catch (error) {
     _log.w('Failed to read audio route: $error');
+    return null;
+  }
+}
+
+/// How many channels the song at [path] has, read from the file by Android.
+/// Null where it cannot tell in time: a song never waits long for this.
+Future<int?> readAudioChannels(String path) async {
+  try {
+    return await _channel
+        .invokeMethod<int>('channels', {'path': path})
+        .timeout(const Duration(seconds: 2));
+  } on MissingPluginException {
+    return null;
+  } catch (error) {
+    _log.w('Failed to read the channels of a song: $error');
     return null;
   }
 }

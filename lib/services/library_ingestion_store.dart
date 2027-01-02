@@ -1,4 +1,9 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:mornye/services/library_added_dates.dart';
 import 'package:mornye/services/library_cleanup.dart';
 import 'package:mornye/services/library_native_adapter.dart';
 import 'package:mornye/services/library_row_mapper.dart';
@@ -65,6 +70,7 @@ class LibraryIngestionStore {
   Future<({int inserted, int skipped})> replaceSourceScanFile(
     String sourceId,
     LibraryScanNDJSONFile scan, {
+    bool firstScan = false,
     required String requestId,
     required bool Function() isCancelled,
   }) async {
@@ -75,6 +81,7 @@ class LibraryIngestionStore {
       final result = await LibraryNativeAdapter(db).importScanFile(
         sourceId,
         scan,
+        firstScan: firstScan,
         requestId: requestId,
         isCancelled: isCancelled,
       );
@@ -103,6 +110,7 @@ class LibraryIngestionStore {
     return replaceSourceStream(
       sourceId,
       validatedRows(),
+      firstScan: firstScan,
       preserveMissing: scan.errorCount > 0,
       preserveMissingPaths: scan.preserveMissingPaths,
     );
@@ -135,14 +143,8 @@ class LibraryIngestionStore {
   Future<int> deleteDownloadedRowsForSource(String sourceId) async {
     final db = await database;
     await _ensureHistoryAttached(db);
-    const downloadedMatch = '''
-      EXISTS (
-        SELECT 1
-        FROM library_path_keys lk
-        JOIN history_db.history_path_keys hk ON hk.path_key = lk.path_key
-        WHERE lk.item_id = library.id
-      )
-    ''';
+    final downloadedMatch =
+        'EXISTS (${sqlite.matchingDownloadSql('library.id')})';
     await db.execute('DROP TABLE IF EXISTS $_downloadedLibraryIdsStageTable');
     await db.execute(
       'CREATE TEMP TABLE $_downloadedLibraryIdsStageTable '
@@ -189,12 +191,7 @@ class LibraryIngestionStore {
     await _ensureHistoryAttached(db);
     await _createScanStage(db, _incrementalStage);
     try {
-      final batch = db.batch();
-      final stagedIds = <String>{};
-      for (final json in items) {
-        _stageScanRow(batch, _incrementalStage, json, sourceId, stagedIds);
-      }
-      await batch.commit(noResult: true);
+      await _stageScanRows(db, _incrementalStage, items, sourceId, {});
       final (:staged, :skipped) = await _mergeStageExcludingHistory(
         db,
         _incrementalStage,
@@ -230,48 +227,78 @@ class LibraryIngestionStore {
     );
   }
 
-  void _stageScanRow(
-    Batch batch,
+  /// Stages [rows]; [staged] holds the path of every id staged before them.
+  ///
+  /// A scan by path makes ids from a 32-bit hash. In a very large Library two
+  /// songs can get the same one; the later song then takes a longer id, as in
+  /// the native import, and not the row.
+  Future<void> _stageScanRows(
+    Database db,
     _ScanStage stage,
-    Map<String, dynamic> json,
+    List<Map<String, dynamic>> rows,
     String sourceId,
-    Set<String> stagedIds,
-  ) {
-    final id = json['id'] as String?;
-    if (id == null || id.trim().isEmpty) {
-      throw const FormatException('Library scan row has no valid id');
+    Map<String, String?> staged,
+  ) async {
+    final ids = [
+      for (final json in rows)
+        switch (json['id']) {
+          final String id when id.trim().isNotEmpty => id,
+          _ => throw const FormatException('Library scan row has no valid id'),
+        },
+    ];
+    final known = <String, String?>{};
+    for (var start = 0; start < ids.length; start += 500) {
+      final part = ids.sublist(start, min(start + 500, ids.length));
+      for (final row in await db.rawQuery(
+        'SELECT id, file_path FROM library '
+        'WHERE id IN (${List.filled(part.length, '?').join(',')})',
+        part,
+      )) {
+        known[row['id'] as String] = row['file_path'] as String?;
+      }
     }
-    batch.insert(
-      stage.rows,
-      LibraryRowMapper.encode(json, sourceId: sourceId),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    sqlite.putPathKeysInBatch(
-      batch,
-      stage.keys,
-      id,
-      json['filePath'] as String?,
-      // The stage starts empty: only a repeated id has keys to replace.
-      replaceExisting: !stagedIds.add(id),
-    );
+    final batch = db.batch();
+    for (var i = 0; i < rows.length; i++) {
+      final path = rows[i]['filePath'] as String?;
+      bool taken(Map<String, String?> paths) =>
+          paths.containsKey(ids[i]) && paths[ids[i]] != path;
+      final id =
+          path != null &&
+              _shortId.hasMatch(ids[i]) &&
+              !path.contains('#track') &&
+              (taken(staged) || taken(known))
+          ? 'lib_${sha256.convert(utf8.encode(path)).toString().substring(0, 32)}'
+          : ids[i];
+      batch.insert(
+        stage.rows,
+        LibraryRowMapper.encode({...rows[i], 'id': id}, sourceId: sourceId),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      sqlite.putPathKeysInBatch(
+        batch,
+        stage.keys,
+        id,
+        path,
+        // The stage starts empty: only a repeated id has keys to replace.
+        replaceExisting: staged.containsKey(id),
+      );
+      staged[id] = path;
+    }
+    await batch.commit(noResult: true);
   }
+
+  static final _shortId = RegExp(r'^lib_[0-9a-f]{1,8}$');
 
   /// Counts the staged rows, then merges those without a History file into
   /// the Library in one transaction, after [beforeMerge] when given.
   Future<({int staged, int skipped})> _mergeStageExcludingHistory(
     Database db,
     _ScanStage stage, {
+    String? firstScanOf,
     Future<void> Function(Transaction txn)? beforeMerge,
   }) async {
     final historyMatch =
-        '''
-      EXISTS (
-        SELECT 1
-        FROM ${stage.keys} sk
-        JOIN history_db.history_path_keys hk ON hk.path_key = sk.path_key
-        WHERE sk.item_id = s.id
-      )
-    ''';
+        'EXISTS (${sqlite.matchingDownloadSql('s.id', keys: stage.keys)})';
     final skippedRows = await db.rawQuery(
       'SELECT COUNT(*) AS count FROM ${stage.rows} s '
       'WHERE $historyMatch',
@@ -285,9 +312,13 @@ class LibraryIngestionStore {
       'PRAGMA table_info(library)',
     )).map((row) => row['name'] as String).toList(growable: false);
     final columnList = columns.join(', ');
-    final selectedColumns = columns.map((column) => 's.$column').join(', ');
+    final selectedColumns = columns
+        .map((column) => libraryStageColumn(column, 's.$column'))
+        .join(', ');
 
     await sqlite.transactionWithBusyRetry(db, (txn) async {
+      // The rows a full scan replaces still tell when their files came in.
+      await stampLibraryAddedDates(txn, stage.rows, firstScanOf: firstScanOf);
       if (beforeMerge != null) await beforeMerge(txn);
       await txn.rawDelete('''
         DELETE FROM library_path_keys
@@ -307,6 +338,7 @@ class LibraryIngestionStore {
         JOIN ${stage.rows} s ON s.id = sk.item_id
         WHERE NOT $historyMatch
       ''');
+      await dropLibraryAddedDates(txn);
     });
     return (staged: staged, skipped: skipped);
   }
@@ -318,6 +350,7 @@ class LibraryIngestionStore {
     String sourceId,
     Stream<Map<String, dynamic>> items, {
     int batchSize = 300,
+    bool firstScan = false,
     bool preserveMissing = false,
     List<String>? preserveMissingPaths,
   }) async {
@@ -329,26 +362,24 @@ class LibraryIngestionStore {
     await _createScanStage(db, _scanStage);
     var streamed = 0;
     try {
-      var batch = db.batch();
-      var pending = 0;
+      final pending = <Map<String, dynamic>>[];
+      final stagedIds = <String, String?>{};
       Future<void> flush() async {
-        if (pending == 0) return;
-        await batch.commit(noResult: true);
-        batch = db.batch();
-        pending = 0;
+        if (pending.isEmpty) return;
+        await _stageScanRows(db, _scanStage, pending, sourceId, stagedIds);
+        pending.clear();
       }
 
-      final stagedIds = <String>{};
       await for (final json in items) {
-        _stageScanRow(batch, _scanStage, json, sourceId, stagedIds);
+        pending.add(json);
         streamed++;
-        pending++;
-        if (pending >= batchSize) await flush();
+        if (pending.length >= batchSize) await flush();
       }
       await flush();
       final (:staged, :skipped) = await _mergeStageExcludingHistory(
         db,
         _scanStage,
+        firstScanOf: firstScan ? sourceId : null,
         beforeMerge: (txn) => deleteReplacedLibraryScanRows(
           txn,
           sourceId,

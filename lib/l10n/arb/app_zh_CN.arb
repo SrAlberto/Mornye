@@ -286,10 +286,16 @@
   "usbBitPerfect": "高解析和比特完美音频",
   "usbBitPerfectDescription": "在兼容输出上保持源精度。选择直接USB或AAudio独占；否则Android USB输出需要Android 14及以上。从下一曲目生效，不使用AutoMix或标准化。系统音量可能无法控制直接USB。",
   "usbHardwareVolume": "DAC硬件音量",
+  "usbSoftwareVolume": "软件音量",
+  "usbSoftwareVolumeHint": "使用滑块和手机音量键调节此 DAC 的 PCM 音量。初始值为 −48 dB。低于 0 dB 时无法保持位完美输出。DSD 和 DoP 将暂停播放。",
+  "usbSoftwareVolumeAccess": "点按以授予 USB 访问权限，并在播放前设置音量。",
+  "usbSoftwareVolumeOff": "请先暂停播放并调低 DAC 或放大器的音量。关闭软件音量可能会恢复到最大音量。",
+  "usbSoftwareVolumeDsd": "软件音量仅适用于 PCM，无法用于原生 DSD 或 DoP。",
+  "usbSoftwareVolumeFailed": "无法设置此 DAC 的音量。请检查连接后重试。",
   "usbVolumeWarningTitle": "检查你的聆听音量",
   "usbVolumeWarning": "USB 直接音频可能比正常播放响得多，且手机音量按钮可能无法控制它。开始前请调低 DAC 或功放的音量。在支持的情况下，Mornye 会在连接时将 DAC 设置为至多 −40 dB；但这并不能保证在所有功放或耳机上都是安全的聆听音量。",
   "usbVolumeAccept": "我知道了",
-  "usbVolumeUnavailable": "播放已暂停，因为此DAC没有经过验证的硬件音量控制。降低DAC或放大器音量，然后在需要时启用固定音量输出并重新选择曲目。",
+  "usbVolumeUnavailable": "无法验证此 DAC 的音量控制功能，已暂停播放。请在 USB 直连设置中开启 PCM 软件音量，然后重新选择歌曲。",
   "usbFixedVolume": "允许固定音量USB输出",
   "usbFixedVolumeDescription": "用于应用无法访问音量控制的DAC。没有自己音量控制的USB耳机请保持关闭。从下一曲目生效。",
   "usbFixedVolumeWarning": "应用无法降低此输出的音量。音频可能以满电平开始，手机音量滑块无效。仅在降低DAC或外部放大器音量后继续。没有自己音量控制的耳机请勿启用。",
@@ -339,7 +345,7 @@
     "description": "Added to the Dolby loudness description while volume normalization is on and Home theater is selected"
   },
   "usbDirect": "直接USB驱动",
-  "usbDirectDescription": "对FLAC/WAV、DSF/DFF和WavPack DSD使用独占USB音频，需要Android USB权限。原生DSD需要识别的兼容DAC。其他PCM格式使用普通播放。从下一曲目生效。",
+  "usbDirectDescription": "独占 USB 连接，将音频直接发送至兼容的 DAC。无损 PCM 在原始采样率下不衰减音量时可保持位完美输出。原生 DSD 和 DoP 需要兼容的 DAC，并且需要关闭软件音量。从下一首歌曲开始生效。",
   "usbDsdOverPcm": "DSD over PCM（DoP）",
   "usbDsdOverPcmDescription": "仅当你的DAC明确支持DoP时启用。原生DSD不可用时，在PCM载体中发送DSF/DFF和WavPack DSD。不兼容的设备可能播放噪声；普通USB耳机请保持关闭。",
   "usbDsdUnsupported": "不支持此DSD格式或连接的DAC。播放已停止。",
@@ -347,6 +353,7 @@
   "usbBitPerfectPending": "等待下一曲目和兼容的USB输出。",
   "usbBitPerfectNoDevice": "未连接USB DAC。使用普通音频输出。",
   "usbBitPerfectFallback": "此设备或音频格式不支持比特完美输出。使用普通播放。",
+  "usbMixerUnavailable": "此设备上的 Android 没有为此 DAC 提供 bit-perfect 模式。使用普通播放。“{option}”无需该模式也能使用。",
   "usbBitPerfectRouteChanged": "USB音频路由已更改。播放已暂停；选择曲目以重新连接。",
   "upgradeIntroContinue": "继续",
   "cacheMotionArtwork": "离线动态封面",
@@ -367,8 +374,8 @@
   "appearanceFullLiquidGlass": "完整液态玻璃",
   "appearanceFullLiquidGlassSubtitle": "在支持的渲染器上，折射导航栏和迷你播放器后方的背景。",
   "appearanceGlassOutlines": "玻璃描边",
-  "appearanceGlassOutlinesSubtitle": "在Mornye玻璃周围显示装饰边缘。关闭后保留模糊和折射效果。",
-  "appearanceGlassClaritySubtitle": "调整Mornye菜单和导航的透明度。文字对比度保持不变。",
+  "appearanceGlassOutlinesSubtitle": "在 Cupertino 风格的玻璃周围显示装饰边缘。关闭后保留模糊和折射效果。",
+  "appearanceGlassClaritySubtitle": "调整 Cupertino 风格菜单和导航的透明度。文字对比度保持不变。",
   "appearanceGlassTinted": "着色",
   "appearanceGlassClear": "清晰",
   "appearanceGlassClearPerformance": "非常清晰的玻璃可能消耗更多电量，在旧设备上可能不够流畅。降低清晰度以提升性能。",
@@ -3941,6 +3948,16 @@
   "@playbackNormalizationModeAlbum": {
     "description": "Gain mode that keeps the loudness differences inside an album"
   },
+  "playbackNormalizationAutomatic": "自动前置放大",
+  "playbackNormalizationAutomaticDescription": "由乐库中最安静的歌曲决定前置放大。所有歌曲响度一致且不会破音，但整体音量会变小。",
+  "playbackNormalizationAutomaticHint": "响度一致、不破音，但整体音量更小",
+  "playbackNormalizationAutomaticReading": "正在读取歌曲增益，{done}/{total}",
+  "playbackNormalizationAutomaticSong": "乐库中最安静的歌曲是 {artist} 的《{song}》，前置放大由它决定。",
+  "playbackNormalizationAutomaticLimit": "已降到最低。最安静的歌曲（如 {artist} 的《{song}》）会比其他歌曲稍轻一些。",
+  "playbackNormalizationAutomaticNoQuietSong": "乐库中没有需要调高音量的歌曲，因此前置放大保持 0 dB。",
+  "playbackNormalizationAutomaticNoTags": "乐库中还没有带 ReplayGain 标签的歌曲。",
+  "playbackNormalizationAutomaticUntagged": "没有 ReplayGain 标签的歌曲会按您大多数歌曲的幅度降低音量。",
+  "playbackNormalizationBoostAutomatic": "使用自动前置放大时无需开启。",
   "playbackNormalizationPreamp": "前置放大",
   "@playbackNormalizationPreamp": {
     "description": "Label for the dB offset applied on top of ReplayGain during playback"
@@ -5242,17 +5259,17 @@
   "@downloadAppleQqMultiPersonDisabled": {
     "description": "Subtitle when multi-person lyrics is off"
   },
-  "downloadAppleElrcWordSync": "Apple Music eLRC逐字同步",
+  "downloadAppleElrcWordSync": "下载时保留逐字歌词",
   "@downloadAppleElrcWordSync": {
-    "description": "Setting for preserving Apple Music word-by-word eLRC timestamps"
+    "description": "Setting for preserving word timing in automatically fetched lyrics"
   },
-  "downloadAppleElrcWordSyncEnabled": "保留原始逐字时间戳",
+  "downloadAppleElrcWordSyncEnabled": "有逐字时间信息时保留",
   "@downloadAppleElrcWordSyncEnabled": {
-    "description": "Subtitle when Apple Music eLRC word sync is enabled"
+    "description": "Subtitle when automatic lyrics keep word timing"
   },
-  "downloadAppleElrcWordSyncDisabled": "更安全的逐行Apple Music歌词",
+  "downloadAppleElrcWordSyncDisabled": "支持时保存逐行时间信息",
   "@downloadAppleElrcWordSyncDisabled": {
-    "description": "Subtitle when Apple Music eLRC word sync is disabled"
+    "description": "Subtitle when automatic lyrics use line timing"
   },
   "downloadFilterContributing": "过滤参与艺术家",
   "@downloadFilterContributing": {
@@ -5394,6 +5411,19 @@
     "description": "Button in the edit metadata lyrics section that searches every lyrics provider"
   },
   "lyricsPickerTitle": "选择歌词",
+  "lyricsPickerSave": "保存歌词",
+  "lyricsPickerUse": "使用此歌词",
+  "lyricsPickerUntimed": "没有时间信息，因此不会跟随歌曲滚动。",
+  "lyricsPickerPlayToCheck": "播放歌曲以检查时间是否准确。",
+  "lyricsReviewTitle": "检查歌词",
+  "lyricsReviewHint": "尚未保存任何内容。点按歌曲可阅读歌词或选择其他歌词。",
+  "lyricsReviewSave": "保存歌词（{count}）",
+  "lyricsPickerReplaceMessage": "这会替换歌曲中已保存的歌词，包括你自己的修改。",
+  "findLyricsProgress": "正在查找歌词...",
+  "findLyricsNotFound": "{count, plural, other{{count} 首歌曲未找到歌词。}}",
+  "findLyricsSkipped": "{count, plural, other{{count} 首歌曲已有歌词，将跳过。}}",
+  "findLyricsAdded": "{count, plural, =0{未添加歌词。} other{已为 {count} 首歌曲添加歌词。}}",
+  "findLyricsAllHave": "所选歌曲都已有歌词。",
   "@lyricsPickerTitle": {
     "description": "Title of the sheet listing each lyrics provider's result"
   },
@@ -6321,6 +6351,23 @@
   "@queueRateLimitMessage": {
     "description": "Explanation shown on a failed queue item when the download service rate limits requests"
   },
+  "appearanceOwnColor": "自选颜色",
+  "appearanceBlackAndWhite": "黑白",
+  "appearancePalette": "调色板",
+  "appearancePaletteCalm": "柔和",
+  "appearancePaletteVibrant": "鲜艳",
+  "appearancePaletteExpressive": "丰富",
+  "appearancePaletteFaithful": "还原",
+  "appearancePaletteCalmAbout": "所选颜色的柔和色调",
+  "appearancePaletteVibrantAbout": "所选颜色的鲜艳色调",
+  "appearancePaletteExpressiveAbout": "与所选颜色相配的其他颜色",
+  "appearancePaletteFaithfulAbout": "尽可能接近所选颜色",
+  "appearancePaletteGray": "黑白在每种调色板中都一样",
+  "appearanceColorCode": "颜色代码",
+  "appearanceColorCodeError": "请按 #1DB954 或 29, 185, 84 的格式输入",
+  "appearanceColorHue": "色相",
+  "appearanceColorStrength": "饱和度",
+  "appearanceColorLightness": "亮度",
   "appearanceSelectAccentColor": "选择强调色 {hex}",
   "@appearanceSelectAccentColor": {
     "description": "Accessibility label for picking an accent color",
@@ -7267,10 +7314,6 @@
   "nowPlayingSearchLyricsOnline": "在线搜索",
   "@nowPlayingSearchLyricsOnline": {
     "description": "Button in the player's empty lyrics state that looks up lyrics from the enabled lyrics providers"
-  },
-  "nowPlayingNoLyricsOnline": "在线未找到歌词",
-  "@nowPlayingNoLyricsOnline": {
-    "description": "Empty state after an online lyrics search for the playing track found nothing"
   },
   "nowPlayingTranslateLyrics": "Translate Lyrics",
   "@nowPlayingTranslateLyrics": {
@@ -8334,6 +8377,42 @@
   "@landscapeLyricsArtworkDescription": {
     "description": "Subtitle explaining the Material landscape lyrics layout setting"
   },
+  "songMixerTitle": "人声与乐器",
+  "songPartVocals": "人声",
+  "songPartMusic": "音乐",
+  "songMixerWhole": "完整歌曲",
+  "songMixerMusicOnly": "仅音乐",
+  "songMixerVocalsOnly": "仅人声",
+  "songMixerPreparing": "正在分离歌曲",
+  "songMixerUnavailable": "无法分离这首歌",
+  "songMixerSetting": "歌词菜单中的混音器",
+  "songMixerSettingHint": "播放歌曲时可调低人声或音乐",
+  "songPartDrums": "鼓",
+  "songPartBass": "贝斯",
+  "songPartOther": "其他",
+  "songMixerSplit": "拆分音乐",
+  "songMixerJoin": "音乐合为一个滑块",
+  "songMixerDirection": "滑块方向",
+  "songMixerHorizontal": "横向",
+  "songMixerVertical": "纵向",
+  "songPartsTitle": "自己混音",
+  "songPartsAddTitle": "把音乐也拆开",
+  "songPartsAbout": "人声、鼓、贝斯和其余部分各有一个滑块。这需要一个模型，只需下载一次。",
+  "songPartsAddAbout": "鼓、贝斯和其他乐器各有一个滑块。这需要一个模型，只需下载一次。",
+  "songPartsPrivate": "{size} · 你的歌曲不会离开此设备",
+  "songPartsLoading": "继续听歌吧，完成后滑块会自动打开。",
+  "songPartsHide": "隐藏",
+  "songPartsChecking": "正在检查此设备的速度",
+  "songPartsFailed": "无法下载模型。请检查网络连接和可用空间。",
+  "songPartsSlow": "此设备的速度不足以运行该模型，因此已将其删除。",
+  "songPartsHeader": "歌曲的组成部分",
+  "songPartsBuiltIn": "人声和音乐",
+  "songPartsBuiltInInfo": "系统内置，由 Apple 提供",
+  "songPartsAll": "人声、鼓、贝斯和其他",
+  "songPartsNeedsModel": "需要模型，{size}",
+  "songPartsDelete": "删除模型",
+  "songPartsDeleteInfo": "你可以随时重新下载。",
+  "songPartsNote": "此设备速度足够，因此可以使用。你的歌曲不会离开设备。",
   "compactPlayer": "紧凑型播放器",
   "@compactPlayer": {
     "description": "Material player setting: idle lyrics shrink the player to a slim bar instead of hiding it"
@@ -8730,6 +8809,8 @@
   "listeningStatsClear": "清除收听统计",
   "listeningStatsClearError": "无法清除收听统计，请重试。",
   "listeningStatsClearDescription": "删除此设备上的所有收听统计？你的音乐和播放列表将保留。",
+  "listeningStatsRemoveSong": "从统计中移除",
+  "listeningStatsRemoveSongMessage": "要删除“{title}”的收听时长和播放次数吗（{period}）？歌曲本身会保留。",
   "libraryArtistsEmpty": "下载音乐或扫描本地乐库后，艺术家将显示在这里。",
   "listeningRewind": "收听回顾",
   "listeningRewindDescription": "回顾你最近几周和几个月的精彩时刻",
@@ -9015,6 +9096,8 @@
   "autoMixCrossfading": "交叉淡入淡出",
   "playbackAutomation": "自动播放",
   "playbackPauseOnMute": "静音时暂停",
+  "playbackPauseOnSleep": "电脑睡眠时暂停",
+  "playbackPauseOnSleepDescription": "休眠时也会暂停。唤醒后歌曲仍保持暂停。",
   "snackbarPlaybackMuted": "媒体音量为零。播放已暂停。再次按播放以继续。",
   "@snackbarPlaybackMuted": {
     "description": "Shown after mute automation pauses playback; another explicit play request can override the pause."
@@ -9244,6 +9327,7 @@
   "audioInfoPathSystem": "系统混音器",
   "audioInfoPathDirect": "直接USB，绕过系统混音器",
   "audioInfoPathExclusive": "独占输出，绕过系统混音器",
+  "audioInfoPathAndroidUsb": "Android USB，绕过系统混音器",
   "audioInfoDecoder": "解码器",
   "audioInfoHardware": "硬件",
   "audioInfoSoftware": "软件",
@@ -9300,7 +9384,7 @@
   "lyricsTextPreview": "跟随你最爱的每一行歌词",
   "lyricsBlur": "歌词模糊",
   "@lyricsBlur": {
-    "description": "Mornye setting: how strongly lyric lines around the current one are blurred"
+    "description": "Cupertino setting: how strongly lyric lines around the current one are blurred"
   },
   "lyricsBlurSubtitle": "当前行周围歌词的柔化程度",
   "lyricsBlurOff": "关闭",
@@ -9369,13 +9453,16 @@
   "@appAnrTitle": {
     "description": "Title for an Android ANR report, distinct from a crash."
   },
-  "appAnrMessage": "已保存一份诊断报告。你可以复制它并发送给开发者，帮助排查问题。",
+  "appAnrMessage": "已保存诊断报告。你可以将报告发送给开发者。",
   "@appAnrMessage": {
     "description": "Message shown for an Android process exit due to an ANR."
   },
-  "appCrashMessage": "已保存崩溃报告。复制并发送给开发者，帮助调查问题。",
+  "appCrashMessage": "已保存崩溃报告。你可以将报告发送给开发者。",
   "appCrashDetails": "查看错误和日志",
   "appCrashCopy": "复制报告给开发者",
+  "appCrashShareFile": "分享为 .txt 文件",
+  "appCrashSaveFile": "另存为 .txt 文件",
+  "appCrashExportFailed": "无法导出报告，请重试。",
   "appCrashDismiss": "忽略",
   "appCrashCopyFailed": "无法复制崩溃报告，请重试。",
   "appCrashDismissFailed": "无法关闭崩溃报告，请重试。",
@@ -10976,6 +11063,7 @@
   "recognizeStillListening": "仍在聆听…",
   "recognizeStillListeningMessage": "这首歌需要多一点时间。",
   "recognizeKeptMessage": "此页面打开期间会保留录音。恢复联网后请重新发送。",
+  "recognizeKeptShort": "恢复联网后请重新发送。",
   "recognizeSendAgain": "重新发送",
   "recognizeInLibrary": "已在乐库中",
   "recognizeNotInLibrary": "尚未加入乐库",
@@ -11480,6 +11568,9 @@
   "@sectionPlaybackQueue": {
     "description": "Playback settings section for how the play queue behaves"
   },
+  "queuePlaysFirst": "优先播放队列中的歌曲",
+  "queuePlaysFirstDescription": "添加到队列的歌曲会紧接当前歌曲播放，按添加顺序排列，之后继续播放列表。",
+  "queuePlaysFirstHint": "紧接当前歌曲播放，按添加顺序排列",
   "queueNoDuplicates": "队列中不重复",
   "@queueNoDuplicates": {
     "description": "Playback setting: adding a song already coming up in the queue moves it instead of adding a second copy"
@@ -12345,7 +12436,7 @@
   },
   "trackTableTime": "时长",
   "@trackTableTime": {
-    "description": "Short column header for a song's length in the song table of the Mornye style"
+    "description": "Short column header for a song's length in the song table of the Cupertino style"
   },
   "libraryQualityLabelSimple": "简洁",
   "@libraryQualityLabelSimple": {
@@ -12453,7 +12544,7 @@
   },
   "appearanceDesktopSongsTable": "歌曲以完整表格显示",
   "@appearanceDesktopSongsTable": {
-    "description": "Toggle on a computer in the Mornye style: the Library Songs page is a striped table across the window with columns such as Time, Genre and Quality"
+    "description": "Toggle on a computer in the Cupertino style: the Library Songs page is a striped table across the window with columns such as Time, Genre and Quality"
   },
   "appearanceDesktopSongsTableSubtitle": "横跨窗口的条纹行，包含更多列。关闭后恢复之前的列表",
   "@appearanceDesktopSongsTableSubtitle": {
@@ -12483,6 +12574,24 @@
   "@appearanceInterfaceSizeLarger": {
     "description": "Label at the large end of the Interface size slider"
   },
+  "appearanceAnimations": "动画",
+  "appearanceAnimationsAutomatic": "自动",
+  "appearanceAnimationsAutomaticHint": "仅播放此设备能流畅显示的动画",
+  "appearanceAnimationsAll": "全部",
+  "appearanceAnimationsAllHint": "即使设备较慢也播放所有动画，可能会卡顿",
+  "appearanceAnimationsCustom": "自定义",
+  "appearanceAnimationsCustomHint": "仅播放下方开启的动画",
+  "appearanceAnimationsReduced": "设备要求减少动态效果，因此大多数动画保持关闭",
+  "appearanceAnimationsPages": "页面和面板",
+  "appearanceAnimationsPagesHint": "打开、关闭和切换",
+  "appearanceAnimationsPlayer": "播放器",
+  "appearanceAnimationsPlayerHint": "播放器、迷你播放器和队列",
+  "appearanceAnimationsLyrics": "歌词",
+  "appearanceAnimationsLyricsHint": "升起的字词和滑动的歌词行",
+  "appearanceAnimationsPictures": "动态图画",
+  "appearanceAnimationsPicturesHint": "主页、Rewind、设置和应用开场",
+  "appearanceAnimationsDetails": "细节",
+  "appearanceAnimationsDetailsHint": "按钮、列表和数字",
   "appearanceAnimationSpeed": "动画速度",
   "@appearanceAnimationSpeed": {
     "description": "Title of the slider that makes the app's animations play slower or faster"
@@ -12728,9 +12837,9 @@
   "@playbackOffWhileExclusiveOutput": {
     "description": "Playback setting subtitle line: why AutoMix is greyed out while desktop exclusive output is on"
   },
-  "playbackNotUsedByMornyeStyle": "Mornye 风格不使用此选项。",
+  "playbackNotUsedByMornyeStyle": "Cupertino 风格不使用此选项。",
   "@playbackNotUsedByMornyeStyle": {
-    "description": "Playback setting subtitle line: why a Material-only player option is greyed out in the Mornye style"
+    "description": "Playback setting subtitle line: why a Material-only player option is greyed out in the Cupertino style"
   },
   "metadataProviderOrderInfo": "将按此顺序从上到下询问各提供商。",
   "@metadataProviderOrderInfo": {
@@ -13068,6 +13177,14 @@
   "@hiResReportGradeCleanBody": {
     "description": "Explains the clean outcome"
   },
+  "hiResReportGradeUncertain": "无法确定",
+  "@hiResReportGradeUncertain": {
+    "description": "Inspection outcome: the audio fits a lossy source and a master alike"
+  },
+  "hiResReportGradeUncertainBody": "声音在 20 kHz 附近截止。Opus 和 320 kbps 的 MP3 会这样，有些母带也会。音频中没有其他线索能区分它们。",
+  "@hiResReportGradeUncertainBody": {
+    "description": "Explains the uncertain outcome"
+  },
   "hiResReportIntegrity": "完整性",
   "@hiResReportIntegrity": {
     "description": "Report section: whether the file's audio is intact"
@@ -13246,15 +13363,29 @@
       }
     }
   },
-  "hiResReportLossySuspectedPattern": "出现了微弱的 MP3 帧模式，但太弱，无法确定。",
+  "hiResReportLossyResampled": "该模式与 {rate} 相符，说明采样率在解码后被更改过。",
+  "@hiResReportLossyResampled": {
+    "description": "Lossy finding: the frame pattern sits at another sample rate than the file's",
+    "placeholders": {
+      "rate": {
+        "type": "String"
+      }
+    }
+  },
+  "hiResReportLossySuspectedPattern": "出现了微弱的 {codec} 帧模式，但太弱，无法确定。",
   "@hiResReportLossySuspectedPattern": {
-    "description": "Lossy finding: weak evidence of an MP3 frame grid"
+    "description": "Lossy finding: weak evidence of a codec frame grid",
+    "placeholders": {
+      "codec": {
+        "type": "String"
+      }
+    }
   },
   "hiResReportLossySuspectedLowpass": "未发现帧模式，但上方的低通截止正是有损编码器会截止的位置。",
   "@hiResReportLossySuspectedLowpass": {
     "description": "Lossy finding: only the low-pass points to a lossy source"
   },
-  "hiResReportLossyNotFound": "未发现 AAC、Vorbis 或 MP3 的帧模式。Opus 不会留下这种模式，而解码后的重采样会抹除其他格式的模式，因此这并不能排除有损音源。",
+  "hiResReportLossyNotFound": "未发现 AAC、Vorbis、MP3 或 Opus 的帧模式。解码后的处理可能会抹除它，因此这并不能排除有损音源。",
   "@hiResReportLossyNotFound": {
     "description": "Lossy finding: nothing detected, with the limits of the test"
   },
@@ -14385,6 +14516,13 @@
   "@artistSavedCopyNotice": {
     "description": "Note on an artist page shown from its saved copy"
   },
+  "libraryArtistFavorites": "收藏",
+  "libraryArtistSortName": "名称",
+  "libraryArtistSortSongs": "歌曲最多",
+  "libraryArtistNewestAlbum": "最新专辑",
+  "libraryArtistAppearsOn": "参与作品",
+  "libraryArtistSortAlbums": "专辑排序",
+  "libraryArtistSelectSongs": "选择歌曲",
   "libraryArtistPage": "艺人页面",
   "@libraryArtistPage": {
     "description": "Button on a Library artist's albums that opens the full artist page"
@@ -15942,7 +16080,7 @@
   },
   "homeResetMessageNoShortcuts": "首页版块将恢复为最初的顺序和显示/隐藏状态。你置顶的内容会保留。",
   "@homeResetMessageNoShortcuts": {
-    "description": "Message of the Reset Home confirmation in the Mornye style, whose Home has no Shortcuts section"
+    "description": "Message of the Reset Home confirmation in the Cupertino style, whose Home has no Shortcuts section"
   },
   "homeSectionAboutShortcutsNoPins": "快速进入工具和收藏集",
   "@homeSectionAboutShortcutsNoPins": {
@@ -16052,7 +16190,7 @@
   "motionArtworkHideStatusBarDescription": "动态封面全屏显示时",
   "playerMovingBackground": "动态背景",
   "@playerMovingBackground": {
-    "description": "Mornye style setting: the player's background moves slowly instead of standing still"
+    "description": "Cupertino style setting: the player's background moves slowly instead of standing still"
   },
   "playerMovingBackgroundDescription": "封面中的颜色会在播放器、歌词和队列后方缓慢漂移。音乐暂停时，颜色会静止。",
   "@playerMovingBackgroundDescription": {
@@ -17490,6 +17628,10 @@
   "listeningStatsLessYearSoFar": "比去年同期少 {time}",
   "listeningStatsNoMusic": "没有播放音乐",
   "listeningStatsMostly": "听得最多：{artist} 的 {title}",
+  "listeningStatsHours": "{hours} 小时",
+  "listeningStatsAverage": "平均",
+  "listeningStatsOthers": "其他",
+  "listeningStatsMostlySong": "听得最多：{title}",
   "listeningStatsFirstDay": "你的第一天",
   "listeningStatsSeeMonth": "查看{month}",
   "listeningStatsWholePeriod": "显示整个时段",
@@ -17929,7 +18071,7 @@
   "outputFilterGentle": "平缓",
   "outputFilterGentleHint": "44.1 kHz 时平直至 17.6 kHz，振铃更少",
   "outputUsbTransfers": "USB 总线上的音频",
-  "outputUsbTransfersHint": "提前交给总线的音频。如有爆音，请调高。",
+  "outputUsbTransfersHint": "提前交给总线的音频。“自动”会根据手机和 DAC 自行调整。",
   "outputRateHint": "固定采样率会对采样率不同的歌曲重采样。",
   "outputFilterLength": "重采样滤波器长度",
   "outputFilterLengthHint": "以抽头数计。越长越干净，也越占用处理器。",
@@ -17964,6 +18106,10 @@
   "lockPlayerShow": "在锁屏上显示",
   "lockPlayerShowSubtitle": "上滑解锁，下滑回到手机自带的锁屏",
   "lockPlayerLook": "样式",
+  "lockPlayerDesign": "风格",
+  "outsideWidgetDesign": "小组件风格",
+  "outsideDesignApp": "跟随应用",
+  "lockPlayerSwipeUp": "上滑解锁",
   "lockPlayerLookClock": "时钟",
   "lockPlayerLookCover": "封面",
   "lockPlayerMovingCovers": "动态封面",
@@ -17982,5 +18128,220 @@
   "lockPlayerIdleSubtitle": "电脑无人使用时显示正在播放的歌曲",
   "lockPlayerIdleShow": "电脑闲置时显示",
   "lockPlayerIdleShowSubtitle": "在 Mornye 窗口中播放歌曲时显示，任何操作都会将其关闭。",
-  "lockPlayerIdleAfter": "多久后显示"
+  "lockPlayerIdleAfter": "多久后显示",
+  "mornyeEditFile": "编辑文件",
+  "mornyeEditFiles": "编辑文件",
+  "mornyeSelectSongs": "选择歌曲",
+  "mornyeSelectSong": "选择",
+  "mornyeShowFormat": "显示格式",
+  "mornyeSortBy": "排序方式",
+  "mornyeShowSongs": "显示",
+  "mornyeAllSongs": "所有歌曲",
+  "mornyeMoreFilters": "更多筛选…",
+  "librarySortAddedNewest": "添加日期（最新）",
+  "librarySortAddedOldest": "添加日期（最旧）",
+  "librarySortModifiedNewest": "修改日期（最新）",
+  "librarySortModifiedOldest": "修改日期（最旧）",
+  "libraryDateModified": "修改日期",
+  "librarySortAscending": "升序",
+  "librarySortDescending": "降序",
+  "playerLookDesign": "播放器设计",
+  "playerLookHoldHint": "{player} · 在播放器中长按封面即可更改",
+  "playerLookPlayers": "播放器",
+  "playerLookCustomize": "自定义",
+  "playerLookUse": "使用",
+  "playerLookMine": "我的{name}",
+  "playerLookMineNumber": "我的{name} {number}",
+  "playerLookMadeByYou": "由你制作",
+  "playerLookGone": "已删除{name}",
+  "playerLookSurprise": "给我惊喜",
+  "playerLookReset": "恢复默认",
+  "playerLookIsReset": "{name}已恢复默认",
+  "playerLookNew": "新播放器",
+  "lockLookNew": "新锁屏",
+  "lockLookNewIdle": "新待机画面",
+  "playerLookNewAbout": "从零开始",
+  "playerLookOwn": "我的播放器",
+  "lockLookOwn": "我的锁屏",
+  "lockLookOwnIdle": "我的待机画面",
+  "playerLookSampleTitle": "歌曲名",
+  "playerLookSampleArtist": "艺人",
+  "playerLookNameClassic": "经典",
+  "playerLookNameTurntable": "唱机",
+  "playerLookNameGiant": "巨型",
+  "playerLookNameRecord": "唱片",
+  "playerLookNameWindow": "窗",
+  "playerLookNameMixtape": "混音带",
+  "playerLookNameDesk": "书桌",
+  "playerLookNamePanel": "面板",
+  "playerLookNameQueue": "队列",
+  "playerLookNameSide": "侧边",
+  "playerLookAboutClassic": "封面优先",
+  "playerLookAboutTurntable": "移动唱臂即可跳转",
+  "playerLookAboutGiant": "比屏幕还大的唱片",
+  "playerLookAboutRecord": "播放时从封套中滑出",
+  "playerLookAboutWindow": "你自己的图片，一张透明唱片",
+  "playerLookAboutMixtape": "一盒磁带和大按钮",
+  "playerLookAboutDesk": "图片、胶带和几句话",
+  "playerLookAboutPanel": "占半个页面，应用照常使用",
+  "playerLookAboutQueue": "歌曲在列表原位展开",
+  "playerLookAboutSide": "所有控件都在拇指之下",
+  "playerLookAboutLyrics": "歌词尽可能大",
+  "playerLookTabLayout": "布局",
+  "playerLookTabCover": "封面",
+  "playerLookTabPictures": "图片",
+  "playerLookTabTitle": "标题",
+  "playerLookTabTimeline": "进度条",
+  "playerLookTabButtons": "按钮",
+  "playerLookTabParts": "部件",
+  "playerLookTabColor": "颜色",
+  "playerLookLayoutFree": "自由",
+  "playerLookArtVinyl": "黑胶",
+  "playerLookArtCd": "CD",
+  "playerLookArtCassette": "磁带",
+  "playerLookArtOwn": "自己的图片",
+  "playerLookSoft": "柔和",
+  "playerLookSharp": "直角",
+  "playerLookPrint": "相纸",
+  "playerLookBlack": "黑色",
+  "playerLookColored": "彩色",
+  "playerLookClear": "透明",
+  "playerLookPicture": "图片",
+  "playerLookPrinted": "印刷",
+  "playerLookSilver": "银色",
+  "playerLookDark": "深色",
+  "playerLookCream": "奶油色",
+  "playerLookLeft": "左",
+  "playerLookCenter": "居中",
+  "playerLookRight": "右",
+  "playerLookPlain": "朴素",
+  "playerLookLight": "细体",
+  "playerLookHeavy": "粗体",
+  "playerLookRound": "圆形",
+  "playerLookWave": "波浪",
+  "playerLookStraight": "直线",
+  "playerLookBar": "条形",
+  "playerLookSound": "声波",
+  "playerLookPathLine": "线条",
+  "playerLookPathCircle": "圆形",
+  "playerLookPathArc": "半圆",
+  "playerLookPathEdge": "边缘",
+  "playerLookNameRing": "圆环",
+  "playerLookAboutRing": "歌曲绕着唱片行进",
+  "playerLookLying": "横向",
+  "playerLookRow": "一排",
+  "playerLookStanding": "竖向",
+  "playerLookLarge": "大",
+  "playerLookJoined": "相连",
+  "playerLookColorCover": "取自封面",
+  "playerLookColorStrong": "浓烈",
+  "playerLookColorApp": "应用",
+  "playerLookColorNeutral": "中性",
+  "playerLookColorPicture": "取自图片",
+  "playerLookPartShuffle": "随机播放",
+  "playerLookPartRepeat": "循环",
+  "playerLookPartVolume": "音量条",
+  "playerLookPartLyricLine": "单行歌词",
+  "playerLookPartNextSong": "下一首",
+  "playerLookPartQuality": "音质",
+  "playerLookPartSmallButtons": "小按钮",
+  "playerLookLeftHand": "左手",
+  "playerLookRightHand": "右手",
+  "playerLookMoveParts": "移动部件",
+  "playerLookBackground": "背景",
+  "playerLookSticker": "贴纸",
+  "playerLookOnCover": "放在封面上",
+  "playerLookFade": "淡化",
+  "playerLookBlur": "模糊",
+  "playerLookSize": "大小",
+  "playerLookTinted": "着色",
+  "playerLookBackgroundHint": "铺满播放器后面的页面",
+  "playerLookStickerHint": "轻触图片，把它贴到播放器上",
+  "playerLookOnCoverHint": "代替歌曲封面，在唱片上也一样",
+  "playerLookSongCover": "歌曲自己的封面",
+  "playerLookTaped": "胶带",
+  "playerLookLabel": "标签",
+  "playerLookPaper": "纸张",
+  "playerLookWords": "文字",
+  "playerLookAddWords": "添加文字",
+  "playerLookEditWords": "编辑文字",
+  "playerLookYourWords": "你的文字",
+  "playerLookToFront": "移到前面",
+  "playerLookToBack": "移到后面",
+  "playerLookTurn": "旋转",
+  "playerLookAlign": "对齐",
+  "playerLookStyle": "样式",
+  "playerLookFreeHint": "选择“自由”即可移动部件",
+  "playerLookDragHint": "拖动任意部件，拉动边角可放大",
+  "playerLookDragHintWheel": "拖动任意部件，拉动边角或滚动滚轮可放大",
+  "playerLookPictureFailed": "无法打开这张图片",
+  "playerLookShareTitle": "分享此播放器",
+  "playerLookMaker": "制作者",
+  "playerLookMadeBy": "由{name}制作",
+  "playerLookFromFile": "来自文件",
+  "playerLookSharePictures": "你的图片会一并包含在内",
+  "playerLookOpenFile": "打开播放器文件",
+  "playerLookFileFailed": "此文件中没有播放器",
+  "playerLookFileNewer": "此播放器需要更新版本的 Mornye",
+  "playerLookKept": "已添加“{name}”。可在 Material 风格中使用。",
+  "lockLooks": "锁屏",
+  "lockLooksIdle": "待机画面",
+  "lockLookNameDial": "表盘",
+  "lockLookNameBedside": "床头",
+  "lockLookNameFill": "填充",
+  "lockLookNameBoard": "点阵牌",
+  "lockLookAboutClock": "封面从时间里透出来",
+  "lockLookAboutCover": "歌曲沿着封面的边缘走",
+  "lockLookAboutLyrics": "正在唱的那一句，尽可能大",
+  "lockLookAboutRecord": "唱片就在时间下方",
+  "lockLookAboutWindow": "自己的图片，配上纤细的时钟",
+  "lockLookAboutDial": "唱片就是时钟",
+  "lockLookAboutBedside": "翻页钟、日历和磁带",
+  "lockLookAboutTubes": "玻璃里发光的灯丝，适合夜晚",
+  "lockLookAboutFill": "歌曲播放时，数字慢慢填满",
+  "lockLookAboutBoard": "像公交车牌一样翻转的圆点",
+  "lockLookAboutDesk": "时间在桌上物品的后面",
+  "lockLookFaceTall": "高瘦",
+  "lockLookFaceFlip": "翻页",
+  "lockLookFaceTubes": "辉光管",
+  "lockLookFaceDots": "圆点",
+  "lockLookFaceHands": "指针",
+  "lockLookWarm": "暖色",
+  "lockLookDialMarks": "刻度",
+  "lockLookDialNumbers": "数字",
+  "lockLookDialOnly": "只有指针",
+  "lockLookDateLong": "长",
+  "lockLookDateShort": "短",
+  "lockLookDateSheet": "日历",
+  "lockLookOneLine": "一行",
+  "lockLookTwoLines": "两行",
+  "lockLookThickness": "粗细",
+  "lockLookPageLyrics": "页面上的歌词",
+  "lockLookCrowded": "空间不多了。请移动或缩小一个部件",
+  "lockLookBackgroundHint": "铺满所有内容后面的页面",
+  "lockLookStickerHint": "轻触图片，把它贴到页面上",
+  "lockLookShareTitle": "分享此设计",
+  "lockLookOpenFile": "打开设计文件",
+  "lockLookNotHere": "这是锁屏设计，可在 Android 和电脑上使用。",
+  "wordTimingTitle": "逐词显示",
+  "wordTimingAbout": "这首歌的歌词每次整行亮起。Mornye 可以在此设备上聆听歌曲，找出每个词是何时唱出的。",
+  "wordTimingBusy": "请继续聆听。准备好后，歌词会自动逐词亮起。",
+  "wordTimingListening": "正在聆听歌曲",
+  "wordTimingDownloading": "正在下载，{percent}%",
+  "wordTimingDone": "已在此设备上对时",
+  "wordTimingMissed": "无法跟上歌声。未作任何更改。",
+  "wordTimingDownloadFailed": "无法下载该语言。请检查网络连接和可用空间。",
+  "wordTimingSongFailed": "无法读取这首歌。未作任何更改。",
+  "wordTimingSongLanguage": "歌曲语言",
+  "wordTimingListen": "聆听歌曲",
+  "wordTimingAuto": "播放时为歌曲对时",
+  "wordTimingAutoInfo": "当歌词只能逐行同步时",
+  "wordTimingLanguages": "语言",
+  "wordTimingMoreLanguages": "更多语言",
+  "wordTimingOnDevice": "在此设备上占用 {size}",
+  "wordTimingDownloadLanguage": "下载{name}",
+  "wordTimingDeleteLanguage": "删除{name}",
+  "wordTimingDeleteInfo": "已对时的歌曲会保留。",
+  "wordTimingSettingsInfo": "找出每个词是何时唱出的",
+  "wordTimingSample": "每一个字，都在唱出的那一刻"
 }

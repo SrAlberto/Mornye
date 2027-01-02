@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoColors;
 import 'package:flutter/physics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,12 @@ import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_liquid_backdrop.dart';
 import 'package:mornye/widgets/repainting_slide_transition.dart';
+
+/// The tick of a Mornye switch as a finger turns it, by itself or by its
+/// row. Material's switch has a feel of its own.
+void mornyeSwitchTick(BuildContext context) {
+  if (context.isMornye) unawaited(HapticFeedback.lightImpact());
+}
 
 /// One switch style for settings, extension controls and editing sheets.
 /// Mornye keeps its wide oval thumb even when glass or motion is disabled.
@@ -184,7 +191,10 @@ class _MornyeSwitchState extends State<_MornyeSwitch>
     _dragPosition = position;
     _thumbTarget = null;
     _thumb.value = position;
-    if ((position >= 0.5) != wasOn) setState(() {});
+    if ((position >= 0.5) != wasOn) {
+      mornyeSwitchTick(context);
+      setState(() {});
+    }
   }
 
   @override
@@ -259,13 +269,14 @@ class _MornyeSwitchState extends State<_MornyeSwitch>
     final fade = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : MornyeMotion.effectsFast.duration;
-    // A computer's group box is lighter than a phone's, so its dark track is
-    // iOS's translucent fill rather than the gray it gives on a phone.
+    // iOS's translucent fill: its solid gray would vanish into the lighter
+    // groups of a sheet or a computer. Increased contrast darkens the pale
+    // track of light mode.
     final inactive = scheme.brightness == Brightness.dark
-        ? (MornyeSettingsTheme.desktopList(context)
-              ? const Color(0x5c787880)
-              : const Color(0xff39393d))
-        : const Color(0xff8e8e93);
+        ? const Color(0x5c787880)
+        : MediaQuery.highContrastOf(context)
+        ? const Color(0xff8e8e93)
+        : const Color(0xffe3e3e6);
     _followValue();
 
     final thumb = AnimatedBuilder(
@@ -280,6 +291,14 @@ class _MornyeSwitchState extends State<_MornyeSwitch>
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(12),
+          // Lifts the white thumb off the pale track.
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x26000000),
+              offset: Offset(0, 1),
+              blurRadius: 4,
+            ),
+          ],
         ),
       ),
     );
@@ -335,7 +354,14 @@ class _MornyeSwitchState extends State<_MornyeSwitch>
           child: Material(
             color: Colors.transparent,
             child: InkWell(
-              onTap: enabled ? () => onChanged(!value) : null,
+              onTap: enabled
+                  ? () {
+                      mornyeSwitchTick(context);
+                      onChanged(!value);
+                    }
+                  : null,
+              // The moving thumb is the press.
+              splashFactory: NoSplash.splashFactory,
               borderRadius: BorderRadius.circular(22),
               // InkWell supplies keyboard and accessible activation. The
               // thumb uses only paint/layout, even on a page of switches.
@@ -445,7 +471,12 @@ class AppSwitchListTile extends StatelessWidget {
         subtitle: subtitle,
         contentPadding: contentPadding,
         enabled: onChanged != null,
-        onTap: onChanged == null ? null : () => onChanged!(!value),
+        onTap: onChanged == null
+            ? null
+            : () {
+                mornyeSwitchTick(context);
+                onChanged!(!value);
+              },
         trailing: AppSwitch(value: value, onChanged: onChanged),
       ),
     );

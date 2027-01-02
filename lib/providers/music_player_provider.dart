@@ -236,6 +236,19 @@ final playbackLoadingProvider = Provider<bool>((ref) {
   );
 });
 
+// A playing stream waiting for data still accepts Pause. Its lyrics and
+// progress clock keep using playbackLoadingProvider until audio resumes.
+bool _playPauseBlocked(PlaybackState? state) =>
+    state?.processingState == AudioProcessingState.loading ||
+    (state?.processingState == AudioProcessingState.buffering &&
+        state?.playing != true);
+
+final playbackControlsLoadingProvider = Provider<bool>((ref) {
+  return ref.watch(
+    playbackStateProvider.select((state) => _playPauseBlocked(state.value)),
+  );
+});
+
 typedef MediaPlaybackUi = ({bool isCurrent, bool isPlaying, bool isLoading});
 
 const MediaPlaybackUi _notCurrent = (
@@ -559,6 +572,19 @@ class MusicPlayerController {
     );
   }
 
+  /// Loads [items] at [position] of [index] on this device without a sound,
+  /// for a paused queue that moves on to another of its files.
+  Future<void> loadPaused(
+    List<PlayableMedia> items, {
+    required int index,
+    required Duration position,
+  }) async => (await ensureInitialized())?.setQueueAndPlay(
+    items,
+    initialIndex: index,
+    initialPosition: position,
+    startPaused: true,
+  );
+
   /// Plays [items], a mix of [kind], like [playAll]. While that queue plays
   /// here, how each of its songs goes counts for the mix.
   Future<void> playMix(
@@ -584,17 +610,6 @@ class MusicPlayerController {
   }
 
   Future<void> playSingle(PlayableMedia item) => playAll([item]);
-
-  Future<({LocalLibraryItem item, List<LocalLibraryItem> tracks})?>
-  localAlbumFor(String mediaId) async {
-    final database = _runtime.dependencies.libraryDatabase;
-    final row = await database.getById(mediaId);
-    if (row == null) return null;
-    final item = LocalLibraryItem.fromJson(row);
-    final rows = await database.getQueueLocalAlbumTracksByKey(item.albumKey);
-    final tracks = rows.map(LocalLibraryItem.fromJson).toList(growable: false);
-    return tracks.isEmpty ? null : (item: item, tracks: tracks);
-  }
 
   /// Plays every Library song, downloads and enabled scanned sources alike,
   /// from a random one with shuffle on. The queue keeps the Library order
@@ -660,6 +675,15 @@ class MusicPlayerController {
   /// Stop local playback without losing the queue saved for Resume.
   Future<void> stopForResume() async {
     if (remote == null) await _handler?.stop(keepResume: true);
+  }
+
+  /// Pauses this device's own player, also while its song still loads. A
+  /// song on another device plays on.
+  Future<void> pauseHere() async {
+    if (remote != null) return;
+    final handler = _handler;
+    if (handler == null || !handler.playbackState.value.playing) return;
+    await handler.pause();
   }
 
   /// Hides a paused player, retaining its queue and position for Home's Resume.
@@ -769,11 +793,7 @@ class MusicPlayerController {
     }
     final handler = _handler;
     if (handler == null) return;
-    final processingState = handler.playbackState.value.processingState;
-    if (processingState == AudioProcessingState.loading ||
-        processingState == AudioProcessingState.buffering) {
-      return;
-    }
+    if (_playPauseBlocked(handler.playbackState.value)) return;
     if (isPlaying) {
       await handler.pause();
     } else {

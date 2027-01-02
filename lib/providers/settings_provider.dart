@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:mornye/models/animation_choice.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/album_track_time.dart';
 import 'package:mornye/models/home_layout.dart';
@@ -24,6 +25,7 @@ import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/folder_path_template.dart';
 import 'package:mornye/services/download_file_recovery.dart';
 import 'package:mornye/services/secure_storage_options.dart';
+import 'package:mornye/services/song_parts.dart';
 import 'package:mornye/utils/artist_utils.dart';
 import 'package:mornye/utils/audio_format_utils.dart';
 import 'package:mornye/utils/audio_conversion_utils.dart';
@@ -731,6 +733,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
     ),
   );
 
+  void setPlaybackNormalizationAutomatic(bool enabled) =>
+      _commit(state.copyWith(playbackNormalizationAutomatic: enabled));
+
   void setPlaybackNormalizationBoost(bool enabled) =>
       _commit(state.copyWith(playbackNormalizationBoost: enabled));
 
@@ -747,6 +752,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setPauseOnMute(bool enabled) =>
       _commit(state.copyWith(pauseOnMute: enabled));
+
+  void setPauseOnSleep(bool enabled) =>
+      _commit(state.copyWith(pauseOnSleep: enabled));
 
   void setHeadphoneResume(String mode) {
     if (!headphoneResumeModes.contains(mode)) return;
@@ -923,6 +931,24 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setCompactPlayer(bool enabled) =>
       _commit(state.copyWith(compactPlayer: enabled));
 
+  /// Without the mixer nothing could bring a silenced part back.
+  void setSongMixer(bool enabled) {
+    if (!enabled) playbackSongLevels.value = SongLevels.whole;
+    _commit(state.copyWith(songMixer: enabled));
+  }
+
+  void setSongMixerModel(bool enabled) =>
+      _commit(state.copyWith(songMixerModel: enabled));
+
+  /// One slider for the music gives its parts one level.
+  void setSongMixerSplit(bool enabled) {
+    if (!enabled) playbackSongLevels.value = playbackSongLevels.value.joined();
+    _commit(state.copyWith(songMixerSplit: enabled));
+  }
+
+  void setSongMixerUpright(bool enabled) =>
+      _commit(state.copyWith(songMixerUpright: enabled));
+
   void setUsbBitPerfect(bool enabled) =>
       _commit(state.copyWith(usbBitPerfect: enabled));
 
@@ -972,6 +998,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setWindowsDolbyLoudness(String loudness) =>
       _commit(state.copyWith(windowsDolbyLoudness: loudness));
+
+  void setQueuePlaysFirst(bool enabled) =>
+      _commit(state.copyWith(queuePlaysFirst: enabled));
 
   void setQueueNoDuplicates(bool enabled) =>
       _commit(state.copyWith(queueNoDuplicates: enabled));
@@ -1136,6 +1165,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setLyricsAiWordSync(bool enabled) =>
       _commit(state.copyWith(lyricsAiWordSync: enabled));
 
+  void setLyricsTimeWords(bool enabled) =>
+      _commit(state.copyWith(lyricsTimeWords: enabled));
+
   void setLyricsTranslationSaveTo(String target) => _commit(
     state.copyWith(
       lyricsTranslationSaveTo: lyricsTranslationSaveToFromJson(target),
@@ -1242,8 +1274,15 @@ class SettingsNotifier extends Notifier<AppSettings> {
     state.copyWith(libraryAlbumSortMode: libraryAlbumSortModeFromJson(mode)),
   );
 
-  void setLibraryArtistShowsSongs(bool songs) =>
-      _commit(state.copyWith(libraryArtistShowsSongs: songs));
+  void setLibraryArtistSort(String sort) => _commit(
+    state.copyWith(libraryArtistSort: libraryArtistSortFromJson(sort)),
+  );
+
+  void setLibraryArtistAlbumSort(String sort) => _commit(
+    state.copyWith(
+      libraryArtistAlbumSort: libraryArtistAlbumSortFromJson(sort),
+    ),
+  );
 
   void setLibraryArtistGrouping(LibraryArtistGrouping grouping) =>
       _commit(state.copyWith(libraryArtistGrouping: grouping));
@@ -1405,6 +1444,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setDesktopSongsTable(bool enabled) =>
       _commit(state.copyWith(desktopSongsTable: enabled));
 
+  void setMornyeSongFormat(bool shown) =>
+      _commit(state.copyWith(mornyeSongFormat: shown));
+
   void setDesktopPlayerExpanded(bool enabled) =>
       _commit(state.copyWith(desktopPlayerExpanded: enabled));
 
@@ -1419,6 +1461,17 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setAnimationSpeed(double speed) =>
       _commit(state.copyWith(animationSpeed: animationSpeedFromJson(speed)));
+
+  void setAnimationChoice(AnimationChoice choice) =>
+      _commit(state.copyWith(animationChoice: choice));
+
+  void setAnimationsIn(MotionArea area, bool on) => _commit(
+    state.copyWith(
+      animationsOff: on
+          ? ({...state.animationsOff}..remove(area))
+          : {...state.animationsOff, area},
+    ),
+  );
 
   void setExtensionVerificationBrowserMode(String mode) => _commit(
     state.copyWith(

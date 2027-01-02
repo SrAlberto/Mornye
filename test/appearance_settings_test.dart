@@ -99,10 +99,25 @@ void main() {
           greaterThanOrEqualTo(4.5),
           reason: '$accent on a $brightness grouped cell',
         );
+        // A button's bold label needs 3:1; white wins wherever it has that.
+        final whiteReads = contrast(Colors.white, scheme.primary) >= 3;
         expect(
-          contrast(scheme.onPrimary, scheme.primary),
-          greaterThanOrEqualTo(4.5),
+          scheme.onPrimary,
+          whiteReads ? Colors.white : Colors.black,
           reason: 'Button text for $accent on $brightness',
+        );
+        expect(scheme.onSecondary, scheme.onPrimary);
+        expect(scheme.onError, Colors.white);
+        expect(
+          whiteReads,
+          brightness == Brightness.light ||
+              const {
+                MornyeAccent.red,
+                MornyeAccent.blue,
+                MornyeAccent.purple,
+                MornyeAccent.pink,
+              }.contains(accent),
+          reason: '$accent on $brightness',
         );
       }
     }
@@ -395,7 +410,7 @@ void main() {
       );
       expect(preview, findsNothing);
       await tester.pumpAndSettle();
-      expect(find.text('Mornye').hitTestable(), findsOneWidget);
+      expect(find.text('Cupertino').hitTestable(), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
 
@@ -533,7 +548,8 @@ void main() {
         await tester.tap(find.text('Glass outlines'));
         await tester.pumpAndSettle();
         expect(prefs.getBool(kMornyeGlassOutlinesKey), isTrue);
-        final picker = find.byType(MornyeSegmentedControl);
+        // The first choice on the page, above the one for animations.
+        final picker = find.byType(MornyeSegmentedControl).first;
         await tester.scrollUntilVisible(
           picker,
           200,
@@ -884,7 +900,7 @@ void main() {
 
       final styleRow = await left('Material');
       // A style is chosen in place: one check, and no arrow on the other.
-      for (final name in ['Material', 'Mornye']) {
+      for (final name in ['Material', 'Cupertino']) {
         final row = find.ancestor(
           of: find.text(name),
           matching: find.byType(SettingsItem),

@@ -14,6 +14,7 @@ import 'package:mornye/theme/player_artwork_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_switch.dart';
 import 'package:mornye/widgets/audio_quality_badges.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
 import 'package:mornye/widgets/control_surface.dart';
@@ -23,6 +24,7 @@ import 'package:mornye/widgets/desktop/context_menu.dart'
         WideMenuTransition,
         contextMenuPositionBelow,
         materialPointerMenuRowHeight,
+        menuIconsDiffer,
         menuWindowButtonRow;
 import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/playlist_pocket/pocket_flight.dart'
@@ -35,9 +37,13 @@ import 'package:mornye/widgets/song_menu/lifted_cover.dart';
 import 'package:mornye/widgets/song_menu/menu_accents.dart';
 import 'package:mornye/widgets/song_menu/menu_buttons.dart';
 import 'package:mornye/widgets/song_menu/menu_kind.dart';
+import 'package:mornye/widgets/tv/tv_cells.dart';
+import 'package:mornye/widgets/tv/tv_item.dart';
+import 'package:mornye/widgets/tv/tv_room.dart';
 
 part 'menu_card.dart';
 part 'pointer_menu.dart';
+part 'tv_menu.dart';
 
 /// What a menu acts on, over its rows: the cover with Play at its corner,
 /// the name, and up to two lines under it.
@@ -183,7 +189,8 @@ class _Chosen {
 }
 
 /// Shows [menu] on Material: a sheet on a phone, a card beside [at] on a
-/// tablet, and on a computer a menu at [at] whose pages open beside it.
+/// tablet, a panel at the side of a television, and on a computer a menu at
+/// [at] whose pages open beside it.
 /// [menu] is built again as what it watches changes, so a menu that stays
 /// open keeps up.
 ///
@@ -203,6 +210,7 @@ Future<bool> showSongMenu(
   Offset? at,
   bool aboveEnd = false,
 }) async {
+  if (tvRoom(context)) return _showTvMenu(context, menu);
   final phone = materialPhoneLayout(context);
   final session = _Session(
     menu,
@@ -349,7 +357,11 @@ class _Session {
   void _hop(BuildContext context) {
     final cover = this.cover;
     if (cover == null ||
-        !MaterialMotionScope.allows(context, MaterialMotionTier.high) ||
+        !MaterialMotionScope.allows(
+          context,
+          MaterialMotionTier.high,
+          MotionArea.pages,
+        ) ||
         !TickerMode.valuesOf(context).enabled) {
       return;
     }
@@ -373,6 +385,16 @@ class _Session {
       changed = true;
       unawaited(HapticFeedback.lightImpact());
       onSelected();
+      return;
+    }
+    if (action.switched != null) {
+      changed = true;
+      onSelected();
+      // The switch is seen turning before the menu makes way.
+      await Future<void>.delayed(const Duration(milliseconds: 360));
+      if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+        Navigator.pop(context);
+      }
       return;
     }
     if (action.hostedIn(panel: asksInPlace)) {
@@ -425,6 +447,7 @@ mixin _LiftsCover<T extends ConsumerStatefulWidget> on ConsumerState<T>
           _session.cover == null
               ? MaterialMotionTier.mid
               : MaterialMotionTier.high,
+          MotionArea.pages,
         ) &&
         TickerMode.valuesOf(context).enabled;
     if (!_enabled && _flight.value != 1) _flight.value = 1;
@@ -1115,6 +1138,15 @@ Widget menuRow(
   required ValueChanged<ContextMenuAction> onSelected,
 }) {
   final onTap = action.onSelected == null ? null : () => onSelected(action);
+  if (action.switched case final switched?) {
+    return SettingsSwitchItem(
+      icon: action.icon,
+      title: action.label,
+      subtitle: action.value,
+      value: switched,
+      onChanged: onTap == null ? null : (_) => onTap(),
+    );
+  }
   final error = action.destructive ? Theme.of(context).colorScheme.error : null;
   return SettingsDimmed(
     enabled: onTap != null,

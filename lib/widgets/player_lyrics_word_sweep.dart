@@ -10,6 +10,7 @@ class WordTimedLyricLine extends StatelessWidget {
     required this.seekPreview,
     required this.style,
     this.maxLines,
+    this.textAlign = TextAlign.start,
   });
 
   final LyricLine line;
@@ -17,6 +18,7 @@ class WordTimedLyricLine extends StatelessWidget {
   final ValueListenable<Duration?> seekPreview;
   final TextStyle style;
   final int? maxLines;
+  final TextAlign textAlign;
 
   /// The line reads and sweeps in its own direction.
   @override
@@ -30,7 +32,7 @@ class WordTimedLyricLine extends StatelessWidget {
       seekPreview: seekPreview,
       supplementVisibility: Offset.zero,
       pronunciationLayout: null,
-      textAlign: TextAlign.start,
+      textAlign: textAlign,
       textStyle: style,
       maxLines: maxLines,
     ),
@@ -96,6 +98,7 @@ class _WordHighlightedLyricLineState
   bool _tickerEnabled = true;
   bool _useInitialPosition = true;
   Duration _visualEnd = Duration.zero;
+  ({bool lift, bool glow})? _effects;
   Duration _displayLead = Duration.zero;
 
   // An inactive app is still on screen, as in [SyncedLyricsView]: the sweep
@@ -157,8 +160,8 @@ class _WordHighlightedLyricLineState
     );
     _useSharedClock =
         !context.isMornye &&
-        MaterialMotionScope.of(context) == MaterialMotionTier.low;
-    _updateVisualEnd();
+        MaterialMotionScope.of(context, MotionArea.lyrics) ==
+            MaterialMotionTier.low;
     _syncSubscriptions();
   }
 
@@ -235,10 +238,7 @@ class _WordHighlightedLyricLineState
         oldWidget.line != widget.line ||
         (before.dx > 0) != (after.dx > 0) ||
         (before.dy > 0) != (after.dy > 0);
-    if (timingChanged) {
-      _updateVisualEnd();
-      _syncAnimationClock();
-    }
+    if (timingChanged) _effects = null;
     if (oldWidget.animate != widget.animate) {
       _syncSubscriptions();
     }
@@ -339,13 +339,14 @@ class _WordHighlightedLyricLineState
   // The color sweep follows the playback clock on every tier. Only the
   // extra paintings of the raised words depend on the motion budget.
   bool get _canLift =>
-      !MediaQuery.disableAnimationsOf(context) &&
+      !MaterialMotionScope.reduced(context) &&
       (context.isMornye ||
-          MaterialMotionScope.of(context).atLeast(MaterialMotionTier.high));
+          MaterialMotionScope.of(
+            context,
+            MotionArea.lyrics,
+          ).atLeast(MaterialMotionTier.high));
 
-  void _updateVisualEnd() {
-    final decorativeMotion = _canLift && !ref.read(lowEndDeviceProvider);
-    final glow = context.isMornye && ref.read(mornyeLiquidGlassProvider);
+  void _updateVisualEnd({required bool lift, required bool glow}) {
     var end = Duration.zero;
     // A hidden pronunciation or translation can have longer timings than
     // the sung line. Only visible words need to keep the frame clock alive.
@@ -361,7 +362,7 @@ class _WordHighlightedLyricLineState
     ]) {
       for (var index = 0; index < words.length; index++) {
         var wordEnd = _segmentEnd(words, index);
-        if (decorativeMotion && identical(words, widget.line.words)) {
+        if (lift && identical(words, widget.line.words)) {
           // Glow fades for 500ms after a held word; short-word lift may finish
           // later than the color sweep (start + 540ms).
           if (glow &&
@@ -411,6 +412,18 @@ class _WordHighlightedLyricLineState
 
   @override
   Widget build(BuildContext context) {
+    // The painter and the clock must agree about the last visible effect.
+    // A settings change can end a lift without replacing the line.
+    final lift =
+        _canLift && !ref.watch(calmAnimationsProvider(MotionArea.lyrics));
+    final glow =
+        lift && context.isMornye && ref.watch(mornyeLiquidGlassProvider);
+    final effects = (lift: lift, glow: glow);
+    if (_effects != effects) {
+      _effects = effects;
+      _updateVisualEnd(lift: lift, glow: glow);
+      _syncAnimationClock();
+    }
     // The line's own direction, which its row is laid out in.
     final lineDirection = Directionality.of(context);
     final style =
@@ -466,7 +479,9 @@ class _WordHighlightedLyricLineState
     final highlightedColor = widget.colorScheme.onSurface;
     final mornye = context.isMornye;
     final pendingColor = mornye
-        ? _mornyeLyricInk(widget.colorScheme).withValues(alpha: 0.4)
+        ? _mornyeLyricInk(
+            widget.colorScheme,
+          ).withValues(alpha: _mornyePendingOpacity)
         : widget.colorScheme.onSurfaceVariant.withValues(alpha: 0.6);
     return _SweepingTimedLyricText(
       segments: [for (final word in words) word.text],
@@ -488,8 +503,8 @@ class _WordHighlightedLyricLineState
       // frame and the glow filters it, so a low-end device skips the rise,
       // and the glow needs a device that draws filtered lyrics (like the
       // blur of the lines around the current one).
-      liftEnabled: lift && _canLift && !ref.watch(lowEndDeviceProvider),
-      glowEnabled: mornye && ref.watch(mornyeLiquidGlassProvider),
+      liftEnabled: lift && _effects!.lift,
+      glowEnabled: lift && _effects!.glow,
       maxLines: widget.maxLines,
     );
   }

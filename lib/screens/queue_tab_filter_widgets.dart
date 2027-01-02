@@ -55,12 +55,19 @@ extension _QueueTabFilterWidgets on _QueueTabState {
     List<Widget> actions, {
     bool? toolsShown,
   }) {
-    final edge = 16 + wideListInset(context);
+    final edge = touchPageMargin(context) + wideListInset(context);
     final tools = Row(mainAxisSize: MainAxisSize.min, children: actions);
     // A phone's tools end on the edge of the boxes under them.
     final phone = materialPhoneLayout(context);
+    // The last text button's words end on that edge, not its padding.
+    final words = context.isMornye && !isDesktopPlatform ? 12.0 : 0.0;
     return Padding(
-      padding: EdgeInsets.fromLTRB(edge, 8, edge, phone ? 4 : 8),
+      padding: EdgeInsetsDirectional.fromSTEB(
+        edge,
+        8,
+        edge - words,
+        phone ? 4 : 8,
+      ),
       child: Row(
         children: [
           // A phone's count rolls its changed digits.
@@ -114,8 +121,10 @@ extension _QueueTabFilterWidgets on _QueueTabState {
   }
 
   /// Room under a Material playlist tile's square cover: the 8dp gap, a
-  /// `bodyMedium` title, a `bodySmall` line and 4dp to spare.
+  /// `bodyMedium` title, a `bodySmall` line and 4dp to spare. A Mornye tile
+  /// is captioned as the Albums page's.
   double? _playlistGridCaption(BuildContext context) {
+    if (_mornyeTiles(context)) return mornyeTileCaption(context);
     if (!materialRefreshedLayout(context)) return null;
     final text = Theme.of(context).textTheme;
     return _gridCaption(context, 8, text.bodyMedium, text.bodySmall);
@@ -145,7 +154,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
       _ => counts.allTrackCount,
     };
     // Controls and grids share the centered column of the track list.
-    final edge = 16 + wideListInset(context);
+    final edge = touchPageMargin(context) + wideListInset(context);
     // A phone counts the page in the header and keeps its tools there.
     final covers = _coverLibrary(context);
 
@@ -282,8 +291,10 @@ extension _QueueTabFilterWidgets on _QueueTabState {
     // collections lead All Playlists.
     final desktopSections =
         context.isMornye && isDesktopPlatform && !rootLibrary;
+    // So is a phone's and a tablet's.
+    final mornyeSongs = _mornyeSongs(context);
     final collectionEntries =
-        filterMode == 'all' && !rootLibrary && !desktopSections
+        filterMode == 'all' && !rootLibrary && !context.isMornye
         ? [
             ..._specialCollectionEntries(collectionState),
             for (var i = 0; i < collectionState.playlistCount; i++)
@@ -292,7 +303,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
         : const <_CollectionEntry>[];
     final collectionCount = collectionEntries.length;
     final specialEntries =
-        filterMode == 'playlists' && (rootLibrary || desktopSections)
+        filterMode == 'playlists' && (rootLibrary || context.isMornye)
         ? _specialCollectionEntries(collectionState)
         : const <_CollectionEntry>[];
     // Material lists group rows under pinned sections.
@@ -570,6 +581,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
         (filterMode == 'all' || filterMode == 'singles') &&
         !covers &&
         !songsTable &&
+        !mornyeSongs &&
         totalTrackCount == 0 &&
         // Songs read before their count get the count's row instead.
         (allFilteredUnifiedItems.isEmpty
@@ -671,7 +683,11 @@ extension _QueueTabFilterWidgets on _QueueTabState {
         };
 
     final counted =
-        totalTrackCount > 0 && filterMode == 'all' && !songsTable && !covers;
+        totalTrackCount > 0 &&
+        filterMode == 'all' &&
+        !songsTable &&
+        !mornyeSongs &&
+        !covers;
     // The page's first read, or one in another order. Collections wait for the
     // songs under them, and both for the rows a count puts over them.
     final reading =
@@ -727,6 +743,17 @@ extension _QueueTabFilterWidgets on _QueueTabState {
             ),
           ),
 
+        if (mornyeSongs &&
+            totalTrackCount > 0 &&
+            pageRef.watch(playerUiEnabledProvider))
+          _restsWhilePicking(
+            context,
+            _mornyeSongButtons(
+              context,
+              songs: filteredUnifiedItems,
+              onShuffle: shuffleSongs,
+            ),
+          ),
         // The rows over the list fade in with it.
         if (!covers)
           LoadedSliverFadeIn(
@@ -920,8 +947,12 @@ extension _QueueTabFilterWidgets on _QueueTabState {
               extentScale: 1.45,
               minExtent: 150,
               maxExtent: 300,
-              mainAxisSpacing: materialRefreshedLayout(context) ? 20 : 12,
-              crossAxisSpacing: 12,
+              mainAxisSpacing: _mornyeTiles(context)
+                  ? mornyeTileGap - 4
+                  : materialRefreshedLayout(context)
+                  ? 20
+                  : 12,
+              crossAxisSpacing: _mornyeTiles(context) ? mornyeTileGap : 12,
               childAspectRatio: 0.72,
               captionExtent: _playlistGridCaption(context),
               delegate: SliverChildBuilderDelegate(
@@ -942,6 +973,13 @@ extension _QueueTabFilterWidgets on _QueueTabState {
             (filterMode == 'singles' &&
                 (filteredUnifiedItems.isNotEmpty || leadCount > 0 || reading)))
           arriving(() {
+            if (mornyeSongs) {
+              return _mornyeSongList(
+                context,
+                songs: visible,
+                openAction: openAction,
+              );
+            }
             if (historyViewMode == 'grid') {
               return DesktopGridKeys(
                 order: () => visible.order,
@@ -1059,8 +1097,13 @@ extension _QueueTabFilterWidgets on _QueueTabState {
           SliverToBoxAdapter(
             child: ValueListenableBuilder(
               valueListenable: _loadingMore,
-              builder: (_, loadingMore, _) =>
-                  loadingMore ? loadingMark() : const SizedBox.shrink(),
+              builder: (_, loadingMore, _) => loadingMore
+                  ? loadingMark()
+                  : mornyeSongs &&
+                        filteredUnifiedItems.isNotEmpty &&
+                        filteredUnifiedItems.length >= totalTrackCount
+                  ? _mornyeSongsFooter(context, filteredUnifiedItems)
+                  : const SizedBox.shrink(),
             ),
           ),
 
@@ -1134,7 +1177,9 @@ extension _QueueTabFilterWidgets on _QueueTabState {
         notification: notification,
         filterMode: filterMode,
       ),
-      child: _libraryPageScroller(labelAt: labelAt, child: content),
+      child: mornyeSongs
+          ? _mornyeSongsScroller(context, content)
+          : _libraryPageScroller(labelAt: labelAt, child: content),
     );
 
     // Without a grid the listener stays, so the page keeps its state as it
@@ -1566,7 +1611,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
             context,
             position: position,
             subject: MenuSubject(
-              title: albumName,
+              title: libraryAlbumTitle(context, albumName),
               subtitle: artistName,
               note: context.l10n.tracksCount(trackCount),
               art: pictures.firstOrNull,

@@ -21,6 +21,7 @@ import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/lock_screen_lyrics_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/network_upload_provider.dart';
+import 'package:mornye/providers/outside_wiring.dart';
 import 'package:mornye/providers/media_kinds_wiring.dart' show podcastFeedLink;
 import 'package:mornye/providers/podcast_provider.dart';
 import 'package:mornye/screens/podcasts/podcast_show_screen.dart';
@@ -38,8 +39,13 @@ import 'package:mornye/screens/library_directory_screen.dart';
 import 'package:mornye/screens/library_tracks_folder_screen.dart';
 import 'package:mornye/screens/listening_statistics_screen.dart';
 import 'package:mornye/screens/mornye_library_screen.dart';
+import 'package:mornye/screens/player_look/player_looks_page.dart';
 import 'package:mornye/screens/repo_tab.dart';
 import 'package:mornye/screens/queue_tab.dart';
+import 'package:mornye/screens/tv/tv_library_page.dart';
+import 'package:mornye/screens/tv/tv_player_page.dart';
+import 'package:mornye/screens/tv/tv_radio_page.dart';
+import 'package:mornye/screens/tv/tv_search_page.dart';
 import 'package:mornye/screens/settings/donate_page.dart';
 import 'package:mornye/screens/settings/places/place_parts.dart'
     show settingsPartPage;
@@ -48,11 +54,13 @@ import 'package:mornye/screens/settings/places/settings_place_route.dart';
 import 'package:mornye/screens/settings/profile_settings_page.dart';
 import 'package:mornye/screens/settings/settings_tab.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/player_look_file.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
 import 'package:mornye/services/share_intent_service.dart';
 import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/listening_statistics.dart';
 import 'package:mornye/services/desktop_icon_progress.dart';
+import 'package:mornye/services/desktop_sleep.dart';
 import 'package:mornye/services/discord_presence_service.dart';
 import 'package:mornye/services/app_actions.dart';
 import 'package:mornye/services/notification_service.dart';
@@ -72,12 +80,15 @@ import 'package:mornye/widgets/nav_destination_icons.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/mini_player.dart';
 import 'package:mornye/widgets/page_ground.dart';
+import 'package:mornye/widgets/player_look/look_dock.dart';
 import 'package:mornye/widgets/player_underlay.dart';
 import 'package:mornye/widgets/row_player.dart';
 import 'package:mornye/widgets/tablet_navigation_bar.dart';
+import 'package:mornye/widgets/tv/tv_room.dart';
+import 'package:mornye/widgets/tv/tv_room_shell.dart';
 import 'package:mornye/widgets/tv_shell.dart';
 import 'package:mornye/widgets/lazy_tab_view.dart';
-import 'package:mornye/models/outside_look.dart';
+import 'package:mornye/models/home_pin.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/screens/radio_tab.dart';
 import 'package:mornye/widgets/link/link_actions.dart';
@@ -90,6 +101,11 @@ import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_page_sheet.dart';
+import 'package:mornye/widgets/mornye_selection_bar.dart'
+    show MornyePickPillSeat;
+import 'package:mornye/widgets/mornye_tablet_player.dart';
+import 'package:mornye/widgets/mornye_tablet_scope.dart';
+import 'package:mornye/widgets/mornye_tablet_shell.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/material_expressive.dart';
 import 'package:mornye/theme/material_motion.dart';
@@ -156,7 +172,12 @@ class _MainShellState extends ConsumerState<MainShell>
   late PageController _pageController;
   final _prepareLibrary = ValueNotifier(false);
   final _libraryAhead = ValueNotifier(0);
-  late final _libraryRoot = _LibraryTabRoot(ahead: _libraryAhead);
+  late final Widget _libraryRoot = isAndroidTv
+      ? _TvTabRoot(
+          television: const TvLibraryPage(),
+          child: _LibraryTabRoot(ahead: _libraryAhead),
+        )
+      : _LibraryTabRoot(ahead: _libraryAhead);
   // The fingers on the screen, followed only until the Library is prepared.
   Set<int>? _fingers;
   late final AnimationController _tabJumpTransitionController;
@@ -208,6 +229,9 @@ class _MainShellState extends ConsumerState<MainShell>
   /// registers the back navigator with [ShellNavigationService].
   final GlobalKey<NavigatorState> _settingsTabNavigatorKey =
       GlobalKey<NavigatorState>();
+
+  /// The Material television's rail, which Back leads to.
+  final _tvShell = GlobalKey<TvRoomShellState>();
 
   late final _PreviewStopNavigatorObserver _homePreviewStopObserver;
   late final _PreviewStopNavigatorObserver _libraryPreviewStopObserver;
@@ -361,10 +385,8 @@ class _MainShellState extends ConsumerState<MainShell>
   }
 
   ProviderSubscription<void>? _iconProgress;
-  late final ProviderSubscription<
-    ({OutsideLook look, bool updates, String channel})
-  >
-  _outside;
+  ProviderSubscription<void>? _sleepPause;
+  late final List<ProviderSubscription<Object?>> _outside;
 
   @override
   void initState() {
@@ -375,21 +397,24 @@ class _MainShellState extends ConsumerState<MainShell>
     final container = ProviderScope.containerOf(context, listen: false);
     if (isDesktopPlatform) {
       _iconProgress = container.listen(desktopIconProgressProvider, (_, _) {});
+      _sleepPause = container.listen(desktopSleepPauseProvider, (_, _) {});
     }
-    NotificationService().updateLook(ref.read(settingsProvider).outsideLook);
-    _outside = container.listen(
+    final look = container.listen(
+      outsideWiringProvider,
+      (_, now) => NotificationService().updateLook(now.look, dress: now.dress),
+      fireImmediately: true,
+    );
+    final versions = container.listen(
       settingsProvider.select(
         (settings) => (
-          look: settings.outsideLook,
-          updates: settings.checkForUpdates,
-          channel: settings.updateChannel,
+          settings.outsideLook.versions,
+          settings.checkForUpdates,
+          settings.updateChannel,
         ),
       ),
-      (_, now) {
-        NotificationService().updateLook(now.look);
-        container.read(versionWatchProvider).refresh();
-      },
+      (_, _) => container.read(versionWatchProvider).refresh(),
     );
+    _outside = [look, versions];
     usbAudioStatus.addListener(_onUsbAudioStatusChanged);
     void onNavigate() {
       ref.read(previewPlayerProvider.notifier).stop();
@@ -647,8 +672,20 @@ class _MainShellState extends ConsumerState<MainShell>
   }
 
   Future<void> _openAudioFiles(List<OpenAudioFile> files) async {
+    final songs = <OpenAudioFile>[];
+    for (final file in files) {
+      if (PlayerLookFile.isNamed(file.displayName) ||
+          !file.isAudio && await PlayerLookFile.isOne(file.source)) {
+        if (!mounted) return;
+        await openPlayerLookFile(context, ref, file.source);
+      } else {
+        songs.add(file);
+      }
+    }
+    if (songs.isEmpty) return;
+    if (!mounted) return;
     try {
-      await ref.read(openAudioControllerProvider.notifier).open(files);
+      await ref.read(openAudioControllerProvider.notifier).open(songs);
     } catch (error) {
       if (mounted) showOpenAudioError(context, error);
     }
@@ -735,7 +772,10 @@ class _MainShellState extends ConsumerState<MainShell>
   @override
   void dispose() {
     _iconProgress?.close();
-    _outside.close();
+    _sleepPause?.close();
+    for (final subscription in _outside) {
+      subscription.close();
+    }
     WidgetsBinding.instance.removeObserver(this);
     WidgetsBinding.instance.removeObserver(_backSwipe);
     usbAudioStatus.removeListener(_onUsbAudioStatusChanged);
@@ -971,7 +1011,10 @@ class _MainShellState extends ConsumerState<MainShell>
     // Stop scheduling frames as soon as the fade is over on a phone that
     // does not also zoom the whole destination.
     final scale =
-        MaterialMotionScope.of(context).atLeast(MaterialMotionTier.mid)
+        MaterialMotionScope.of(
+          context,
+          MotionArea.pages,
+        ).atLeast(MaterialMotionTier.mid)
         ? AppMotion.materialPage
         : opacity;
     final total = opacity.duration > scale.duration
@@ -1030,18 +1073,20 @@ class _MainShellState extends ConsumerState<MainShell>
     return media.data.viewInsets.bottom > 0;
   }
 
-  /// Whether scrolling may collapse the Mornye tab bar at [width].
-  bool _canMinimizeChromeAt(double width, TextScaler textScaler) =>
+  /// Whether scrolling may collapse the Mornye tab bar in a window of [size].
+  /// A tablet's stands at the top and stays.
+  bool _canMinimizeChromeAt(Size size, TextScaler textScaler) =>
       !isDesktopPlatform &&
       context.isMornye &&
-      !useNavigationRailForWidth(width) &&
+      shellPhoneLayout(size) &&
+      !useNavigationRailForWidth(size.width) &&
       textScaler.scale(15) <= 20;
 
   /// [_canMinimizeChromeAt] for the window now, read without depending on
   /// its size, so the tab pages' scroll listeners do not rebuild the shell.
   bool get _canMinimizeChrome {
     final media = context.getInheritedWidgetOfExactType<MediaQuery>()!.data;
-    return _canMinimizeChromeAt(media.size.width, media.textScaler);
+    return _canMinimizeChromeAt(media.size, media.textScaler);
   }
 
   /// The navigators a back press pops from, in [_handleBackPress]'s order.
@@ -1059,12 +1104,22 @@ class _MainShellState extends ConsumerState<MainShell>
     ..primaryFocus?.unfocus()
     ..applyFocusChangesIfNeeded();
 
+  /// The rail, then Home, then out of the app.
+  Future<void> _leaveTvPage(TvRoomShellState shell) async {
+    if (!shell.handleBack()) await PlatformBridge.exitApp();
+  }
+
   Future<void> _handleBackPress() async {
     final rootNavigator = Navigator.of(context, rootNavigator: true);
     final handledByRootNavigator = await rootNavigator.maybePop();
     if (handledByRootNavigator) {
       _lastBackPress = null;
       return;
+    }
+
+    // On the open rail Back is about the rail, not the page behind it.
+    if (_tvShell.currentState case final shell? when shell.railFocused) {
+      return _leaveTvPage(shell);
     }
 
     final currentNavigator = _navigatorForTab(_currentIndex);
@@ -1076,6 +1131,17 @@ class _MainShellState extends ConsumerState<MainShell>
     }
 
     if (!mounted) return;
+
+    if (_tvShell.currentState case final shell?) {
+      return _leaveTvPage(shell);
+    }
+
+    // A docked player closes once the pages have nothing left to go back to.
+    if (!isDesktopPlatform && desktopInspectorPanel.value != null) {
+      desktopInspectorPanel.value = null;
+      _lastBackPress = null;
+      return;
+    }
 
     final trackState = ref.read(trackProvider);
     final isSearchTab = _tabAt(_currentIndex) == ShellTab.search;
@@ -1124,8 +1190,10 @@ class _MainShellState extends ConsumerState<MainShell>
       return;
     }
 
+    // SystemNavigator.pop would come back here: MainActivity sends every
+    // Back to Flutter until exitApp.
     if (isAndroidTv) {
-      await SystemNavigator.pop();
+      await PlatformBridge.exitApp();
       return;
     }
 
@@ -1285,6 +1353,9 @@ class _MainShellState extends ConsumerState<MainShell>
       'downloads' => const Scaffold(
         body: QueueTab(librarySection: 'downloads'),
       ),
+      DesktopSidebarLink.lovedId => const LibraryTracksFolderScreen(
+        mode: LibraryTracksFolderMode.loved,
+      ),
       DesktopSidebarLink.allPlaylistsId => const Scaffold(
         body: QueueTab(librarySection: 'playlists'),
       ),
@@ -1297,8 +1368,17 @@ class _MainShellState extends ConsumerState<MainShell>
   /// Shows a Library page or playlist picked in the Mornye desktop sidebar,
   /// or a playlist picked in the Material rail or a tablet's bar, in the
   /// Library tab, in place of the page it showed.
-  void _openDesktopLibraryLink(String id) {
-    final page = _desktopLibraryPage(id);
+  void _openDesktopLibraryLink(String id) =>
+      _showLibraryLink(id, _desktopLibraryPage(id));
+
+  /// Shows a pin picked in a Mornye tablet's sidebar the same way.
+  Future<void> _openTabletPin(HomePin pin) async {
+    final page = await homePinPage(context, pin);
+    if (!mounted || page == null) return;
+    _showLibraryLink(DesktopSidebarLink.pinId(pin.key), page);
+  }
+
+  void _showLibraryLink(String id, Widget? page) {
     // A link replaces the Library page at once, as in a source list, so the
     // Library root never shows on the way from another tab. Material fades
     // the new page in like a destination change; Mornye cuts.
@@ -1313,9 +1393,14 @@ class _MainShellState extends ConsumerState<MainShell>
                   ? Duration.zero
                   : AppMotion.effects(context, _linkExit).duration,
               // A tablet's page keeps its back button and fades away under
-              // it: upright its bar shows no playlists.
-              pageBuilder: (_, _, _) =>
-                  isDesktopPlatform ? SidebarRootPage(child: page) : page,
+              // it: upright its bar shows no playlists. A Mornye tablet does
+              // without it while the sidebar stands beside the page.
+              pageBuilder: (context, _, _) => SidebarRootPage(
+                active:
+                    isDesktopPlatform ||
+                    MornyeTabletScope.besideSidebarOf(context),
+                child: page,
+              ),
               transitionsBuilder: (_, animation, _, child) => isDesktopPlatform
                   ? child
                   : FadeTransition(opacity: animation, child: child),
@@ -1467,7 +1552,7 @@ class _MainShellState extends ConsumerState<MainShell>
           key: const ValueKey('tab-radio'),
           navigatorKey: ShellNavigationService.radioTabNavigatorKey,
           heroAnimationsEnabled: heroAnimationsEnabled,
-          child: const RadioTab(),
+          child: const _TvTabRoot(television: TvRadioPage(), child: RadioTab()),
         ),
       if (showStore)
         _TabNavigator(
@@ -1475,18 +1560,24 @@ class _MainShellState extends ConsumerState<MainShell>
           navigatorKey: _repoTabNavigatorKey,
           observers: [_repoPreviewStopObserver],
           heroAnimationsEnabled: heroAnimationsEnabled,
-          child: const RepoTab(),
+          child: const _TvTabRoot(
+            television: TvPageFrame(child: RepoTab()),
+            child: RepoTab(),
+          ),
         ),
       _TabNavigator(
         key: const ValueKey('tab-search'),
         navigatorKey: _searchTabNavigatorKey,
         observers: [_searchPreviewStopObserver],
         heroAnimationsEnabled: heroAnimationsEnabled,
-        child: const HomeTab(mode: HomeTabMode.search),
+        child: const _TvTabRoot(
+          television: TvSearchPage(),
+          child: HomeTab(mode: HomeTabMode.search),
+        ),
       ),
-      // Without its tab Settings opens as a page. The TV keeps its
-      // categories over the whole screen.
-      if (settingsTab && isAndroidTv)
+      // Without its tab Settings opens as a page. The Mornye style on a TV
+      // keeps its categories over the whole screen.
+      if (settingsTab && isAndroidTv && context.isMornye)
         const SettingsTab(key: ValueKey('tab-settings'))
       else if (settingsTab)
         _TabNavigator(
@@ -1596,6 +1687,39 @@ class _MainShellState extends ConsumerState<MainShell>
     if (isAndroidTv) {
       final body = SelectionOverlayHost(child: pageView);
       final destinations = _navigationDestinations(order);
+      if (tvRoom(context)) {
+        return DownloadQueueFeedback(
+          child: BackButtonListener(
+            onBackButtonPressed: () async {
+              await _handleBackPress();
+              return true;
+            },
+            child: Scaffold(
+              backgroundColor: Colors.transparent,
+              body: _withSelection(
+                (index) => TvRoomShell(
+                  key: _tvShell,
+                  destinations: [
+                    for (final tab in _tvRailOrder)
+                      if (order.indexOf(tab) case final at when at >= 0)
+                        TvDestination(
+                          index: at,
+                          icon: destinations[at].icon,
+                          selectedIcon: destinations[at].selectedIcon!,
+                          label: destinations[at].label,
+                        ),
+                  ],
+                  selected: index.clamp(0, maxIndex),
+                  onSelected: _onNavTap,
+                  onOpenPlayer: (context, from) =>
+                      openTvPlayer(context, from: from),
+                  child: body,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
       return DownloadQueueFeedback(
         child: BackButtonListener(
           onBackButtonPressed: () async {
@@ -1671,6 +1795,7 @@ class _MainShellState extends ConsumerState<MainShell>
             context,
             ref,
             pageView: pageView!,
+            order: order,
             destinations: _navigationDestinations(order),
             maxIndex: maxIndex,
           ),
@@ -1823,6 +1948,7 @@ class _MainShellState extends ConsumerState<MainShell>
     BuildContext context,
     WidgetRef ref, {
     required Widget pageView,
+    required List<ShellTab> order,
     required List<NavigationDestination> destinations,
     required int maxIndex,
   }) {
@@ -1831,11 +1957,11 @@ class _MainShellState extends ConsumerState<MainShell>
     // A Material tablet: the phone's floating chrome at a tablet's width.
     final wide = !context.isMornye && !phone;
     // Material follows its expanded window class: landscape tablets get the
-    // rail, portrait tablets keep the bottom bar. Mornye keeps a bottom tab
-    // bar on tablets, compact and centered once the window is expanded, and
-    // reserves the rail for desktop-width windows.
+    // rail, portrait tablets keep the bottom bar. A Mornye tablet has its tabs
+    // at the top or in a sidebar, and the rail is for wide, low windows.
+    final mornyeTablet = context.isMornye && !phone;
     final useNavigationRail = context.isMornye
-        ? useNavigationRailForWidth(screenSize.width)
+        ? !mornyeTablet && useNavigationRailForWidth(screenSize.width)
         : useMaterialNavigationRailForWidth(screenSize.width);
     // The window's class at the default Interface size, so a larger size
     // keeps an expanded window's compact chrome.
@@ -1844,7 +1970,7 @@ class _MainShellState extends ConsumerState<MainShell>
         screenSize.width * AdaptiveUiScale.userOf(context) >=
             expandedLayoutBreakpoint;
     final canMinimizeChrome = _canMinimizeChromeAt(
-      screenSize.width,
+      screenSize,
       MediaQuery.textScalerOf(context),
     );
     // After a tablet turned, its bar opens along the edge it moved to.
@@ -1968,16 +2094,26 @@ class _MainShellState extends ConsumerState<MainShell>
               ),
               child: SafeArea(
                 top: false,
-                minimum: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                // iPadOS-style chrome: one compact, centered pill rather
-                // than a bar spread across a landscape tablet.
+                minimum: EdgeInsets.fromLTRB(20, 0, 20, mornyeTablet ? 18 : 8),
+                // One compact, centered pill rather than a bar spread across
+                // a landscape phone. A tablet has its player alone here.
                 child: Center(
                   heightFactor: 1,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: compactMornyeChrome ? 600 : double.infinity,
+                      maxWidth: mornyeTablet
+                          ? MornyeTabletPlayer.widthFor(
+                              MediaQuery.widthOf(context),
+                            )
+                          : compactMornyeChrome
+                          ? 600
+                          : double.infinity,
                     ),
-                    child: useNavigationRail
+                    child: mornyeTablet
+                        ? const MornyePickPillSeat(
+                            child: MiniPlayer(wide: true, bottomPadding: 0),
+                          )
+                        : useNavigationRail
                         ? const MiniPlayer()
                         : _KeyboardOpenProvider(
                             child: ListenableBuilder(
@@ -2005,25 +2141,87 @@ class _MainShellState extends ConsumerState<MainShell>
             );
           }
           final blurEnabled = ref.watch(backdropBlurEnabledProvider);
-          return _floatingChrome(
-            context,
-            destinations: destinations,
-            maxIndex: maxIndex,
-            showBar: !useNavigationRail,
-            blur: blurEnabled,
-            maxWidth: chromeMaxWidth,
-            leading: chromeStart,
-            oneRow: wide && !useNavigationRail,
-            opens: turned,
+          return LookDock(
+            chrome: _floatingChrome(
+              context,
+              destinations: destinations,
+              maxIndex: maxIndex,
+              showBar: !useNavigationRail,
+              blur: blurEnabled,
+              maxWidth: chromeMaxWidth,
+              leading: chromeStart,
+              oneRow: wide && !useNavigationRail,
+              opens: turned,
+            ),
           );
         },
       ),
     );
+    if (mornyeTablet) {
+      return _mornyeTablet(context, ref, order: order, page: scaffold);
+    }
     // Messages read where the chrome sits from this frame.
-    return FloatingChromeFrame(
-      start: chromeStart,
-      maxWidth: chromeMaxWidth,
+    return LookBeside(
+      builder: (context, end, pages) => FloatingChromeFrame(
+        start: chromeStart,
+        end: end,
+        maxWidth: chromeMaxWidth,
+        child: pages,
+      ),
       child: scaffold,
+    );
+  }
+
+  /// A Mornye tablet's tabs or sidebar around [page], with messages over the
+  /// page alone.
+  Widget _mornyeTablet(
+    BuildContext context,
+    WidgetRef ref, {
+    required List<ShellTab> order,
+    required Widget page,
+  }) {
+    final width = MediaQuery.widthOf(context);
+    final destinations = _desktopDestinations(order);
+    final links = _desktopLibraryLinks();
+    final blurEnabled =
+        ref.watch(mornyeBlurEnabledProvider) ||
+        (usesMornyePhoneGlassSettings && !ref.watch(lowEndDeviceProvider));
+    final frame = ListenableBuilder(
+      listenable: _chromeSurfaceListenable,
+      builder: (context, page) => _withSelection((index) {
+        final tab = order[index.clamp(0, order.length - 1)];
+        return MornyeTabletFrame(
+          destinations: destinations,
+          selected: tab,
+          onSelected: (tab) => _onNavTap(_indexOf(tab)!),
+          onSearch: _openSearchFromBar,
+          libraryLinks: links,
+          onOpenLibraryLink: _openDesktopLibraryLink,
+          onOpenPin: _openTabletPin,
+          blurEnabled: blurEnabled,
+          chromeTheme: switch (ShellNavigationService.chromeBrightness.value) {
+            null => null,
+            final brightness => MornyeTheme.fromContext(
+              context,
+              brightness: brightness,
+              chromeSurface: ShellNavigationService.chromeSurface.value,
+            ),
+          },
+          child: page!,
+        );
+      }),
+      child: page,
+    );
+    return ValueListenableBuilder<bool>(
+      valueListenable: mornyeTabletSidebar,
+      builder: (context, sidebar, child) => FloatingChromeFrame(
+        start: sidebar && MornyeTabletFrame.holdsSidebar(width)
+            ? MornyeTabletFrame.sidebarWidth
+            : 0,
+        maxWidth: null,
+        child: child!,
+      ),
+      child: frame,
     );
   }
 
@@ -2316,7 +2514,8 @@ class _TabNavigatorState extends State<_TabNavigator> {
         MaterialPageRoute<void>(
           requestFocus: !isAndroidTv,
           // The holiday snow falls behind a tab's own page only.
-          builder: (_) => SnowPage(child: widget.child),
+          builder: (_) =>
+              MornyeTabletRoot(child: SnowPage(child: widget.child)),
         ),
       ],
     );
@@ -2408,6 +2607,27 @@ class _TabShown extends InheritedWidget {
   bool updateShouldNotify(_TabShown oldWidget) => shown != oldWidget.shown;
 }
 
+/// The rail of the Material television. The Store is reached from Settings.
+const _tvRailOrder = [
+  ShellTab.search,
+  ShellTab.home,
+  ShellTab.library,
+  ShellTab.radio,
+  ShellTab.settings,
+];
+
+/// A tab's page made for the television's Material interface, or the page
+/// every other device has.
+class _TvTabRoot extends StatelessWidget {
+  const _TvTabRoot({required this.television, required this.child});
+
+  final Widget television;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => tvRoom(context) ? television : child;
+}
+
 class _HomeTabRoot extends StatelessWidget {
   const _HomeTabRoot();
 
@@ -2415,7 +2635,7 @@ class _HomeTabRoot extends StatelessWidget {
   Widget build(BuildContext context) => OpeningSpot(
     place: OpeningPlace.home,
     hasMusic: homeMayHaveMusic(),
-    child: const HomeTab(),
+    child: tvRoom(context) ? const TvHomePage() : const HomeTab(),
   );
 }
 

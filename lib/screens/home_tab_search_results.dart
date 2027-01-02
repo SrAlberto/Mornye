@@ -107,7 +107,10 @@ extension _HomeTabSearchResultsUI on _HomeTabState {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(Icons.link_off, color: colorScheme.onErrorContainer),
+              Icon(
+                context.adaptiveIcon(Icons.link_off),
+                color: colorScheme.onErrorContainer,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -185,7 +188,7 @@ extension _HomeTabSearchResultsUI on _HomeTabState {
             size: 86,
             color: colorScheme.surfaceContainerHighest,
             child: Icon(
-              Icons.manage_search,
+              context.adaptiveIcon(Icons.manage_search),
               size: 46,
               color: colorScheme.primary,
             ),
@@ -1348,10 +1351,12 @@ extension _HomeTabSearchResultsUI on _HomeTabState {
             child: GlyphSwap(
               value: hasText,
               child: !hasText
-                  ? AppIconButton(
-                      icon: const AppIcon.adaptive(Icons.mic),
-                      onPressed: _openMusicRecognition,
-                      tooltip: context.l10n.recognizeSearchTooltip,
+                  ? IdentifyButtonLight(
+                      child: AppIconButton(
+                        icon: const AppIcon.adaptive(Icons.mic),
+                        onPressed: _openMusicRecognition,
+                        tooltip: context.l10n.recognizeSearchTooltip,
+                      ),
                     )
                   : compact
                   ? IconButton(

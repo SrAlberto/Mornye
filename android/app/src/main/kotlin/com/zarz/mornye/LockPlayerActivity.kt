@@ -1,6 +1,7 @@
 package com.zarz.mornye
 
 import android.app.KeyguardManager
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.os.Build
@@ -20,7 +21,20 @@ class LockPlayerActivity : FlutterActivity() {
     internal var ready = false
         private set
 
-    override fun getDartEntrypointFunctionName() = "lockScreenMain"
+    internal var painted = false
+        private set
+
+    override fun getDartEntrypointFunctionName() = LOCK_PLAYER_ENTRY
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        if (isFinishing) null else LockPlayer.takeStandby()
+
+    override fun shouldDestroyEngineWithHost() = true
+
+    override fun onFlutterUiDisplayed() {
+        super.onFlutterUiDisplayed()
+        painted = true
+    }
 
     override fun getInitialRoute() = "/"
 
@@ -30,6 +44,12 @@ class LockPlayerActivity : FlutterActivity() {
         super.getFlutterShellArgs().also { args -> flutterRendererShellArgs().forEach(args::add) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // After an update Android brings the page back with no app to tell it what plays. It
+        // would stay empty, and keep the next one from opening.
+        if (!LockPlayer.canOpen()) {
+            finish()
+            return super.onCreate(savedInstanceState)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
         } else {
@@ -50,6 +70,7 @@ class LockPlayerActivity : FlutterActivity() {
 
     // Without super, which would give this engine every plugin of the app.
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        if (isFinishing) return
         flutterEngine.plugins.add(VideoPlayerPlugin())
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.zarz.mornye/lock_page").also {
             it.setMethodCallHandler { call, result ->
@@ -61,10 +82,15 @@ class LockPlayerActivity : FlutterActivity() {
                     "command" -> LockPlayer.command(call.arguments)
                     "unlock" -> unlock()
                     "aside" -> leave()
+                    // The app opens where its lock screens are chosen.
+                    "customize" -> unlock {
+                        applicationContext.startActivity(appActionIntent(this, AppActionBridge.PAGE_LOCK_LOOK))
+                    }
                 }
                 result.success(null)
             }
         }
+        flutterEngine.dartExecutor.binaryMessenger.disableBufferingIncomingMessages()
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -86,17 +112,26 @@ class LockPlayerActivity : FlutterActivity() {
     /** Goes at once, without the system's animation. */
     internal fun leave() {
         LockPlayer.closed(this)
-        if (isFinishing) return
-        finishAndRemoveTask()
+        if (isFinishing || isDestroyed) return
+        // This single-activity task is already excluded from Recents. Removing
+        // it explicitly tells audio and Link services the user cleared the app.
+        finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
     }
 
-    private fun unlock() {
+    /** Asks for the phone's own unlocking, then does [then]. */
+    private fun unlock(then: () -> Unit = {}) {
         val keyguard = getSystemService(KeyguardManager::class.java)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !keyguard.isKeyguardLocked) return leave()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !keyguard.isKeyguardLocked) {
+            then()
+            return leave()
+        }
         keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
-            override fun onDismissSucceeded() = leave()
+            override fun onDismissSucceeded() {
+                then()
+                leave()
+            }
 
             override fun onDismissCancelled() = settle()
 

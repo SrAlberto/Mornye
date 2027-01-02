@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 class AppInfo {
-  static const String version = '5.6.2-beta.1';
+  static const String version = '5.6.7';
   static const String buildNumber = '192';
 
   static const String gitCommit = String.fromEnvironment('GIT_COMMIT');

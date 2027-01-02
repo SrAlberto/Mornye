@@ -80,18 +80,20 @@ internal object DrawnWidget {
         }
 
     /** Large system fonts grow the words only as far as the drawn picture leaves room. */
-    fun textSize(context: Context, views: RemoteViews, id: Int, size: Float) {
-        val scale = context.resources.configuration.fontScale.coerceIn(0.85f, 1.15f)
-        views.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_DIP, size * scale)
-    }
+    fun textSize(context: Context, views: RemoteViews, id: Int, size: Float) =
+        views.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_DIP, scaled(context, size))
 
-    /** The card itself, which alone lets the wallpaper through. */
-    fun background(views: RemoteViews, tones: Tones, transparency: Int) {
-        views.setInt(R.id.player_widget_background, "setColorFilter", tones.card)
+    /** [size] in dp with the system's font size in it. */
+    fun scaled(context: Context, size: Float): Float =
+        size * context.resources.configuration.fontScale.coerceIn(0.85f, 1.15f)
+
+    /** The [card] itself, which alone lets the wallpaper through, and its edge in the colour [on] it. */
+    fun background(views: RemoteViews, card: Int, on: Int, transparency: Int) {
+        views.setInt(R.id.player_widget_background, "setColorFilter", card)
         views.setInt(R.id.player_widget_background, "setImageAlpha", playerWidgetBackgroundAlpha(transparency))
         val rim = playerWidgetRimAlpha(transparency)
         views.setViewVisibility(R.id.player_widget_rim, if (rim > 0) View.VISIBLE else View.GONE)
-        views.setInt(R.id.player_widget_rim, "setColorFilter", tones.on)
+        views.setInt(R.id.player_widget_rim, "setColorFilter", on)
         views.setInt(R.id.player_widget_rim, "setImageAlpha", rim)
     }
 
@@ -115,6 +117,7 @@ internal object DrawnWidget {
             onAccent = colors.onPrimary,
             tonal = if (dark) c(android.R.color.system_accent1_700) else c(android.R.color.system_accent1_200),
             onTonal = if (dark) c(android.R.color.system_accent1_100) else c(android.R.color.system_accent1_900),
+            raised = if (dark) c(android.R.color.system_accent1_600) else c(android.R.color.system_accent1_300),
         )
     }
 
@@ -159,7 +162,7 @@ internal object CoversWidget {
     fun shape(context: Context, style: PlayerWidgetStyle): CoverShape =
         CoverShape.parse(style.shape) ?: OutsideLook.read(context).shape
 
-    private fun seed(state: JSONObject, cover: Bitmap?): Int {
+    fun seed(state: JSONObject, cover: Bitmap?): Int {
         val key = state.optString("artworkKey")
         if (key.isEmpty()) return OutsideArt.BRAND
         known?.let { if (it.first == key) return it.second }
@@ -181,8 +184,7 @@ internal object CoversWidget {
             OutsideCovers.stored(context, it.cover) ?: OutsideCovers.get(context, it.cover, loaded)
         }
         // Where the cover fills the widget, there is no card to see through.
-        val whole = plan.filled && plan.form != CoversPlan.Form.TALL
-        DrawnWidget.background(views, tones, if (whole) 0 else style.transparency)
+        DrawnWidget.background(views, tones.card, tones.on, if (plan.coversCard) 0 else style.transparency)
 
         val now = CoverArt(cover, seed)
         val behind = if (plan.filled) {
@@ -202,7 +204,7 @@ internal object CoversWidget {
         }
         owned?.add(picture)
 
-        PlayerWidgetProvider.setText(context, views, state)
+        PlayerWidgetProvider.setText(context, views, state, alone = style.artist && !plan.artist)
         views.setViewVisibility(
             R.id.player_widget_text, if (plan.form == CoversPlan.Form.CELL) View.GONE else View.VISIBLE,
         )
@@ -211,7 +213,7 @@ internal object CoversWidget {
         }
         views.setTextColor(R.id.player_widget_title, tones.on)
         views.setTextColor(R.id.player_widget_artist, tones.soft)
-        views.setViewVisibility(R.id.player_widget_artist, if (style.artist) View.VISIBLE else View.GONE)
+        views.setViewVisibility(R.id.player_widget_artist, if (plan.artist) View.VISIBLE else View.GONE)
         DrawnWidget.textSize(context, views, R.id.player_widget_title, plan.titleSize)
         DrawnWidget.textSize(context, views, R.id.player_widget_artist, plan.artistSize)
 
@@ -259,7 +261,7 @@ internal object CoversWidget {
         val plan = plan(state, style, width, height)
         if (onlyLine && plan.line == null) return null
         val views = RemoteViews(context.packageName, R.layout.widget_covers)
-        if (!onlyLine) PlayerWidgetProvider.setText(context, views, state)
+        if (!onlyLine) PlayerWidgetProvider.setText(context, views, state, alone = style.artist && !plan.artist)
         val tones = DrawnWidget.tones(context, style.theme, seed(state, null))
         setProgress(context, views, state, plan, style, tones, now)?.let(owned::add)
         return views
@@ -421,8 +423,8 @@ internal object CoversWidget {
         } else {
             outline.addRoundRect(place.rect(), 16f, 16f, Path.Direction.CW)
         }
-        // In the row the button lies on what has played, which is tonal too.
-        val fill = if (plan.form == CoversPlan.Form.ROW) ColorUtils.setAlphaComponent(tones.card, 0x99) else tones.tonal
+        // In the row the edge of what has played runs behind the buttons, in the tonal colour.
+        val fill = if (plan.form == CoversPlan.Form.ROW) tones.raised else tones.tonal
         canvas.drawPath(outline, OutsideArt.fill(fill))
         val tint = if (shuffled || loved) tones.accent else tones.onTonal
         OutsideArt.icon(context, canvas, icon, place.x, place.y, 22f, tint, alpha)

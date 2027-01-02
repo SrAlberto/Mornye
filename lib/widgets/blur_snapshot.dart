@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
@@ -10,9 +11,12 @@ import '../utils/raster_snapshots.dart';
 abstract class RenderBlurSnapshot<T extends ImageFilterLayer>
     extends RenderProxyBox
     with WidgetsBindingObserver {
-  RenderBlurSnapshot(double sigma, double pixelRatio)
+  RenderBlurSnapshot(double sigma, double pixelRatio, {this.tileMode})
     : _sigma = sigma,
       _pixelRatio = pixelRatio;
+
+  /// What the blur takes for the space past the child's edges.
+  final TileMode? tileMode;
 
   static final _paint = Paint()..filterQuality = FilterQuality.low;
   final _live = LayerHandle<T>();
@@ -45,8 +49,13 @@ abstract class RenderBlurSnapshot<T extends ImageFilterLayer>
   @protected
   bool get canSnapshot {
     final state = WidgetsBinding.instance.lifecycleState;
-    return (state == null || state == AppLifecycleState.resumed) &&
-        RasterSnapshots.ready;
+    // A Linux window can stay visible behind another window. Throwing away
+    // the image on focus loss makes each redraw filter the full layer again.
+    return RasterSnapshots.ready &&
+        (state == null ||
+            state == AppLifecycleState.resumed ||
+            (state == AppLifecycleState.inactive &&
+                defaultTargetPlatform == TargetPlatform.linux));
   }
 
   @protected
@@ -55,6 +64,7 @@ abstract class RenderBlurSnapshot<T extends ImageFilterLayer>
     layer.imageFilter = _filter ??= ui.ImageFilter.blur(
       sigmaX: sigma,
       sigmaY: sigma,
+      tileMode: tileMode,
     );
     context.pushLayer(layer, super.paint, offset);
     return layer;
@@ -130,6 +140,7 @@ abstract class RenderBlurSnapshot<T extends ImageFilterLayer>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (snapshot != null && canSnapshot) return;
     // A hidden surface may lose its GPU context.
     _live.layer = null;
     markNeedsPaint();

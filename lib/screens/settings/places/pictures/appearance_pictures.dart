@@ -1,8 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/models/player_look.dart';
 import 'package:mornye/screens/onboarding/onboarding_motion.dart';
 import 'package:mornye/screens/onboarding/onboarding_shapes.dart';
+import 'package:mornye/screens/settings/places/pictures/own_player_picture.dart';
 import 'package:mornye/screens/settings/places/pictures/picture_canvas.dart';
 import 'package:mornye/screens/settings/places/pictures/picture_facts.dart';
 import 'package:mornye/screens/settings/places/pictures/small_app.dart';
@@ -15,6 +17,14 @@ class AppearancePictures {
   final PictureCanvas kit;
 
   PictureFacts get _facts => kit.facts;
+
+  // ---- the player in use, and the one that leaves for it
+
+  late final _own = OwnPlayerPicture(kit);
+  late PlayerLook? _player = _facts.player;
+  PlayerLook? _playerBefore;
+
+  void clear() => _own.clear();
 
   // ---- theme
 
@@ -58,6 +68,7 @@ class AppearancePictures {
     final key = (
       dark,
       facts.seed,
+      facts.palette,
       facts.wallpaper,
       facts.pureBlack,
       facts.softLight,
@@ -66,9 +77,10 @@ class AppearancePictures {
     if (known != null && known.key == key) return known.scheme;
     final wallpaper = facts.wallpaper;
     final base = switch (wallpaper) {
-      null => ColorScheme.fromSeed(
-        seedColor: facts.seed,
-        brightness: dark ? Brightness.dark : Brightness.light,
+      null => AppTheme.seedScheme(
+        facts.seed,
+        dark ? Brightness.dark : Brightness.light,
+        palette: facts.palette,
       ),
       _ => dark ? wallpaper.dark : wallpaper.light,
     };
@@ -131,6 +143,7 @@ class AppearancePictures {
               top + mix(46.0 + i * 41, 46 + i ~/ columns * cell, grid) * u;
           final side = mix(34, size, grid) * u;
           if (y * scale > app.box.height) break;
+          if (app.belowClip(app.y + y * scale)) continue;
           kit.cover(
             song,
             x + side / 2,
@@ -262,23 +275,40 @@ class AppearancePictures {
 
   // ---- the player
 
-  /// The player with its cover as a card or over the whole screen, in
-  /// colours that go with the cover.
+  /// The player people chose, which fades in over the one before it.
   void player(Rect room, double open) {
     final app = SmallApp.of(kit, room, open, above: true);
+    const share = 'player look';
+    if (_facts.player != _player) {
+      _playerBefore = _player;
+      _player = _facts.player;
+      kit.nudge(share, 0);
+    }
+    final here = clamped(kit.spring(share, 1));
+    app.show(kit.scheme.surface, () {
+      if (here < .99) _show(app, _playerBefore, 1);
+      _show(app, _player, here < .99 ? here : 1);
+    });
+  }
+
+  void _show(SmallApp app, PlayerLook? look, double strength) => look == null
+      ? kit.faded(strength, () => _classic(app))
+      : _own.paint(look, app.box, strength);
+
+  /// The cover as a card or over the whole screen, in colours that go with it.
+  void _classic(SmallApp app) {
     final scheme = kit.scheme;
     final page = Color.lerp(scheme.surface, scheme.primaryContainer, .55)!;
     final full = clamped(kit.flag('player full', _facts.fullScreenCover));
     final moving = clamped(kit.flag('player moving', _facts.movingBackground));
-    app.show(page, () {
-      if (moving > .01) _drift(app, scheme, moving);
-      final behind = moving > .01 ? null : page;
-      if (kit.look.computer) {
-        _windowPlayer(app, scheme, behind, full);
-      } else {
-        _phonePlayer(app, scheme, behind, full);
-      }
-    });
+    kit.canvas.drawRect(app.box, kit.fillPaint(page));
+    if (moving > .01) _drift(app, scheme, moving);
+    final behind = moving > .01 ? null : page;
+    if (kit.look.computer) {
+      _windowPlayer(app, scheme, behind, full);
+    } else {
+      _phonePlayer(app, scheme, behind, full);
+    }
   }
 
   void _drift(SmallApp app, ColorScheme scheme, double strength) {
@@ -309,7 +339,8 @@ class AppearancePictures {
     final share = kit.spring('player size', _facts.coverSize);
     final fade = kit.spring('player fade', _facts.coverFade);
     final width = mix(156 * share, 180, full) * u;
-    final height = width * mix(1, 1.22, full);
+    final whole = clamped(kit.flag('player whole', _facts.coverWhole));
+    final height = width * mix(1, mix(1.22, 1, whole), full);
     final box = Rect.fromLTWH(
       x + (app.box.width - width) / 2,
       y + mix(40 + (156 - 156 * share) / 2, 0, full) * u,
@@ -335,6 +366,8 @@ class AppearancePictures {
         corner: 18 * u,
       );
     }
+    // Leave two lines of headroom for tall glyphs and fallback fonts.
+    if (app.belowClip(y + (238 - 34) * u)) return;
     _title(
       app,
       scheme,
@@ -342,8 +375,10 @@ class AppearancePictures {
       artistBelow: 17 * u,
       width: 152 * u,
     );
+    if (app.belowClip(y + (276 - 8) * u)) return;
     _progress(scheme, Offset(x + 14 * u, y + 276 * u), 152 * u, u);
     final row = y + 315 * u;
+    if (app.belowClip(row - 26 * u)) return;
     _pause(scheme, Offset(x + 90 * u, row), 23 * u);
     kit
       ..glyph(Icons.skip_previous, x + 40 * u, row, 26 * u, scheme.onSurface)

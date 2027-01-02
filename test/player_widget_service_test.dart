@@ -5,6 +5,9 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mornye/models/outside_look.dart';
+import 'package:mornye/models/outside_style.dart';
+import 'package:mornye/models/theme_settings.dart';
 import 'package:mornye/services/lock_screen_lyrics.dart';
 import 'package:mornye/services/player_widget_service.dart';
 import 'package:mornye/services/playback_notification.dart';
@@ -43,6 +46,15 @@ class _Player extends BaseAudioHandler {
   }
 
   @override
+  Future<void> skipToQueueItem(int index) async => actions.add('to $index');
+
+  @override
+  Future<void> playFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async => actions.add('media $mediaId');
+
+  @override
   Future<dynamic> customAction(
     String name, [
     Map<String, dynamic>? extras,
@@ -56,6 +68,7 @@ class _WidgetService extends PlayerWidgetService {
     required super.extractCover,
     super.lyricLine,
     super.onWidgetPresent,
+    super.coverPatience = Duration.zero,
   });
 
   int publishes = 0;
@@ -114,6 +127,19 @@ void main() {
 
   Future<Object?> command(String action) => nativeEvent('command', action);
 
+  _WidgetService serve([
+    Duration coverPatience = Duration.zero,
+  ]) => _WidgetService(
+    channel: channel,
+    loadArtwork: (uri) async => uri == null
+        ? null
+        : (images[uri.toString()] ??= Completer<PlayerWidgetArtwork?>()).future,
+    extractCover: (source) async => fileCovers[source],
+    lyricLine: lyricLine,
+    onWidgetPresent: widgetPresent.add,
+    coverPatience: coverPatience,
+  )..bind(player);
+
   setUp(() {
     updates = [];
     images = {};
@@ -129,16 +155,7 @@ void main() {
     player = _Player();
     lyricLine = ValueNotifier(null);
     widgetPresent = [];
-    service = _WidgetService(
-      channel: channel,
-      loadArtwork: (uri) async => uri == null
-          ? null
-          : (images[uri.toString()] ??= Completer<PlayerWidgetArtwork?>())
-                .future,
-      extractCover: (source) async => fileCovers[source],
-      lyricLine: lyricLine,
-      onWidgetPresent: widgetPresent.add,
-    )..bind(player);
+    service = serve();
   });
 
   tearDown(() async {
@@ -295,6 +312,63 @@ void main() {
       unawaited(timed.publish());
       time.flushMicrotasks();
       expect(attempts, 2);
+      unawaited(timed.dispose());
+      time.flushMicrotasks();
+    });
+  });
+
+  for (final code in ['widget_group_unavailable', 'widget_update']) {
+    test('an installed widget recovers a paused song after $code', () async {
+      await settle();
+      fakeAsync((time) {
+        final handler = _Player();
+        final timed = PlayerWidgetService(channel: channel)..bind(handler);
+        unawaited(timed.initialize((_) async {}));
+        time.flushMicrotasks();
+        var attempts = 0;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'update') return null;
+          if (++attempts == 1) throw PlatformException(code: code);
+          updates.add(Map<Object?, Object?>.from(call.arguments as Map));
+          return null;
+        });
+        handler.mediaItem.add(const MediaItem(id: 'one', title: 'First'));
+        time.flushMicrotasks();
+        handler.mediaItem.add(const MediaItem(id: 'two', title: 'Second'));
+        time.flushMicrotasks();
+        expect(attempts, 1);
+        time.elapse(const Duration(seconds: 6));
+        expect(attempts, 2);
+        expect(updates.last['id'], 'two');
+        expect(updates.last['playing'], isFalse);
+        time.elapse(const Duration(minutes: 3));
+        expect(attempts, 2);
+        unawaited(timed.dispose());
+        time.flushMicrotasks();
+      });
+    });
+  }
+
+  test('a denied widget write does not start a repeating timer', () async {
+    await settle();
+    fakeAsync((time) {
+      final handler = _Player();
+      final timed = PlayerWidgetService(channel: channel)..bind(handler);
+      unawaited(timed.initialize((_) async {}));
+      time.flushMicrotasks();
+      var attempts = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'update') {
+          attempts++;
+          throw PlatformException(code: 'widget_group_unavailable');
+        }
+        return null;
+      });
+      handler.mediaItem.add(const MediaItem(id: 'one', title: 'First'));
+      time.flushMicrotasks();
+      time.elapse(const Duration(minutes: 3));
+      expect(attempts, 2);
+      expect(time.nonPeriodicTimerCount, 0);
       unawaited(timed.dispose());
       time.flushMicrotasks();
     });
@@ -578,6 +652,89 @@ void main() {
     );
   });
 
+  test('a song of the list plays from its place in the queue', () async {
+    player.queue.add([for (final id in 'abcd'.split('')) item(id)]);
+    player.mediaItem.add(item('b'));
+    player.playbackState.add(PlaybackState(queueIndex: 1));
+    await service.initialize(
+      (action) => PlayerWidgetService.control(player, action),
+    );
+    await settle();
+    expect(
+      [for (final next in updates.last['next'] as List) (next as Map)['at']],
+      [2, 3],
+    );
+    await command('queue:3');
+    // The queue is shorter by now, or the command is not one of ours.
+    await command('queue:4');
+    await command('queue:x');
+    expect(player.actions, ['to 3', 'play']);
+  });
+
+  test('only the Mornye widgets are told what was played lately', () async {
+    const mornye = (style: AppThemeStyle.mornye, accent: 0xff123456);
+    const id = 'mornye://library/album?name=Album&artist=Artist%3A';
+    final asked = <int>[];
+    fileCovers['/private/a.flac'] = '/covers/a.jpg';
+    service.bind(
+      player,
+      recent: (limit) async {
+        asked.add(limit);
+        return [
+          (
+            id: id,
+            album: true,
+            title: 'Album',
+            artist: 'Artist:',
+            source: '/private/a.flac',
+            cover: null,
+          ),
+        ];
+      },
+    );
+    await service.initialize(
+      (action) => PlayerWidgetService.control(player, action),
+    );
+    player.mediaItem.add(item('one'));
+    await settle();
+    expect(asked, isEmpty);
+    expect(updates.last['style'], 'material');
+    expect(updates.last['recent'], isEmpty);
+
+    service.dress(OutsideShape.rounded, mornye);
+    await settle();
+    expect(updates.last['style'], 'mornye');
+    expect(updates.last['accent'], 0xff123456);
+    expect(updates.last['recent'], [
+      {
+        'id': id,
+        'kind': 'album',
+        'title': 'Album',
+        'detail': 'Artist:',
+        'cover': 'file:///covers/a.jpg',
+      },
+    ]);
+    // The song before may have earned a play.
+    final before = asked.length;
+    player.mediaItem.add(item('two'));
+    await settle();
+    expect(asked.length, before + 1);
+
+    // The widget shows the album that plays above the list.
+    player.mediaItem.add(item('three').copyWith(album: 'Album'));
+    await settle();
+    expect(updates.last['recent'], isEmpty);
+    player.mediaItem.add(item('four'));
+    await settle();
+    expect(updates.last['recent'], hasLength(1));
+
+    await command('recent:$id');
+    expect(player.actions, ['media $id']);
+    service.dress(OutsideShape.rounded, materialWidgets);
+    await settle();
+    expect(updates.last['recent'], isEmpty);
+  });
+
   test('shuffle, repeat and the star use the handler', () async {
     player.mediaItem.add(item('one'));
     await service.initialize(
@@ -598,6 +755,54 @@ void main() {
       'repeat none',
       PlaybackNotification.favoriteAction,
     ]);
+  });
+
+  group('a new song', () {
+    final cover = PlayerWidgetArtwork(Uint8List.fromList([1]), 0xff223344);
+
+    Future<void> follow(Duration coverPatience) async {
+      await service.dispose();
+      service = serve(coverPatience);
+      player.mediaItem.add(item('one'));
+      await settle();
+      images['file:///artwork/one.png']!.complete(cover);
+      await settle();
+      expect(updates.last['artwork'], isNotNull);
+      updates.clear();
+      player.mediaItem.add(item('two'));
+      await player.pause();
+      await settle();
+    }
+
+    test('reaches the widget together with its cover', () async {
+      await follow(const Duration(minutes: 1));
+      final sent = service.publish(force: true);
+      await settle();
+      expect(updates, isEmpty);
+      images['file:///artwork/two.png']!.complete(cover);
+      // A command from the widget ends once the new song is there.
+      await sent;
+      expect(updates.single['id'], 'two');
+      expect(updates.single['playing'], isFalse);
+      expect(updates.single['artwork'], isNotNull);
+    });
+
+    test('does not wait long for a slow cover', () async {
+      await follow(const Duration(milliseconds: 20));
+      await service.publish();
+      expect(updates.single['id'], 'two');
+      expect(updates.single['artworkKey'], isEmpty);
+      images['file:///artwork/two.png']!.complete(cover);
+      await settle();
+      expect(updates.last['artwork'], isNotNull);
+    });
+
+    test('without a cover is shown at once', () async {
+      await follow(const Duration(minutes: 1));
+      player.mediaItem.add(const MediaItem(id: 'three', title: 'Track three'));
+      await settle();
+      expect(updates.single['id'], 'three');
+    });
   });
 
   test('quality reads lossless detail, lossy bitrate or the format', () {

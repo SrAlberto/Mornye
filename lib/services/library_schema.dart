@@ -8,12 +8,14 @@ import 'package:mornye/services/library_row_mapper.dart';
 import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 import 'package:mornye/utils/ios_container_paths.dart';
 import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/path_match_keys.dart';
 
 final _log = AppLogger('LibraryDatabase');
 
 /// Schema lifecycle is independent of collection reads and scan transactions.
 abstract final class LibrarySchema {
-  static const version = 26;
+  static const version = 27;
+  static const activeView = 'library_active';
   static const visibleView = 'library_visible';
   static const searchFtsTable = 'library_search_fts';
   static const lookupSummaryTable = 'library_lookup_summary';
@@ -248,6 +250,17 @@ abstract final class LibrarySchema {
           AND length(match_key) > length(track_name_norm) + 1
       """);
     }
+    if (oldVersion < 27) {
+      // Only retry names with a Unicode replacement character. Keep the
+      // indexed text until the scanner can read the original bytes again.
+      await db.rawUpdate(
+        'UPDATE library SET audio_metadata_scan_version = MIN(audio_metadata_scan_version, ?), '
+        'network_file_version = NULL '
+        'WHERE instr(artist_name, char(65533)) OR instr(album_artist, char(65533)) '
+        'OR instr(track_name, char(65533)) OR instr(album_name, char(65533))',
+        [libraryLyricsMetadataScanVersion],
+      );
+    }
   }
 
   static Future<bool> createSearchFts(DatabaseExecutor db) =>
@@ -309,33 +322,15 @@ abstract final class LibrarySchema {
   }
 
   static Future<void> _createVisibleView(DatabaseExecutor db) async {
-    // Keep alias records addressable by old playlist IDs. Only suppress a
-    // Windows physical-file alias while another available record represents
-    // it. The dedicated keys keep converted formats and CUE tracks distinct.
-    // The uncorrelated NOT EXISTS guards let SQLite short-circuit both checks
-    // once per query on non-Windows libraries and libraries without split CUEs.
+    // Explicit playlist IDs can still resolve every active record, including
+    // aliases. Disabled sources and split CUE sheets stay hidden everywhere.
     await db.execute('DROP VIEW IF EXISTS $visibleView');
+    await db.execute('DROP VIEW IF EXISTS $activeView');
     await db.execute('''
-      CREATE VIEW $visibleView AS
+      CREATE VIEW $activeView AS
       SELECT l.* FROM library l
       JOIN library_sources s ON s.id = l.source_id
       WHERE s.enabled = 1 AND s.available = 1
-        AND (
-          NOT EXISTS (
-            SELECT 1 FROM library_path_keys
-            WHERE path_key GLOB 'windows-file:*'
-          )
-          OR NOT EXISTS (
-            SELECT 1 FROM library_path_keys own
-            CROSS JOIN library_path_keys other ON other.path_key = own.path_key
-            CROSS JOIN library duplicate ON duplicate.id = other.item_id
-            CROSS JOIN library_sources ds ON ds.id = duplicate.source_id
-            WHERE own.item_id = l.id
-              AND own.path_key GLOB 'windows-file:*'
-              AND duplicate.id < l.id
-              AND ds.enabled = 1 AND ds.available = 1
-          )
-        )
         AND (
           NOT EXISTS (SELECT 1 FROM library_cue_split_sources)
           OR l.file_path NOT IN (
@@ -350,6 +345,30 @@ abstract final class LibrarySchema {
             ) complete ON complete.cue_path = c.cue_path
           )
         )
+    ''');
+
+    // A SAF row can have dozens of search and conversion keys. A partial
+    // index keeps the browse lookup to one physical key per item.
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_library_physical_file
+      ON library_path_keys(item_id, path_key)
+      WHERE path_key GLOB 'windows-file:*' OR path_key GLOB 'android-file:*'
+    ''');
+    await db.execute('''
+      CREATE VIEW $visibleView AS
+      SELECT l.* FROM $activeView l
+      WHERE NOT EXISTS (
+        SELECT 1 FROM library_path_keys
+        WHERE path_key GLOB 'windows-file:*' OR path_key GLOB 'android-file:*'
+      )
+      OR NOT EXISTS (
+        SELECT 1 FROM library_path_keys own
+        CROSS JOIN library_path_keys other ON other.path_key = own.path_key
+        CROSS JOIN $activeView duplicate ON duplicate.id = other.item_id
+        WHERE own.item_id = l.id
+          AND (own.path_key GLOB 'windows-file:*' OR own.path_key GLOB 'android-file:*')
+          AND other.item_id < own.item_id
+      )
     ''');
   }
 
@@ -514,13 +533,25 @@ abstract final class LibrarySchema {
   static const _containerPathsPage = 256;
 
   static Future<void> onOpen(Database db) async {
+    // The views name this table, and one of its indexes comes with them.
+    await sqlite.compactPathKeysOnOpen(
+      db,
+      'library',
+      'library_path_keys',
+      onRebuilt: _createVisibleView,
+    );
     final views = await db.rawQuery(
       "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?",
       [visibleView],
     );
     final viewSql = views.isEmpty ? null : views.first['sql'] as String?;
-    if (viewSql == null || !viewSql.contains('CROSS JOIN library_path_keys')) {
-      await _createVisibleView(db);
+    if (viewSql == null || !viewSql.contains('android-file:*')) {
+      // Publish the new view and its one-time index repair together. An
+      // interrupted upgrade can retry without a rescan or deleting any row.
+      await db.transaction((txn) async {
+        await _backfillAndroidFileKeys(txn);
+        await _createVisibleView(txn);
+      });
     }
     await migrateIosContainerPaths(db);
     if (Platform.isWindows) {
@@ -529,6 +560,36 @@ abstract final class LibrarySchema {
         'library',
         'library_path_keys',
       );
+    }
+  }
+
+  static Future<void> _backfillAndroidFileKeys(DatabaseExecutor db) async {
+    const pageSize = 250;
+    String? lastId;
+    while (true) {
+      final rows = await db.rawQuery(
+        '''
+        SELECT id, file_path FROM library
+        WHERE ${lastId == null ? '' : 'id > ? AND'} (
+          file_path GLOB 'content://*' OR file_path GLOB 'file:///*'
+          OR file_path GLOB '/storage/*' OR file_path GLOB '/sdcard/*'
+          OR file_path GLOB '/mnt/sdcard/*' OR file_path GLOB 'EXISTS:*'
+        ) ORDER BY id LIMIT $pageSize
+      ''',
+        [?lastId],
+      );
+      Batch? batch;
+      for (final row in rows) {
+        final key = androidFileKey(row['file_path'] as String);
+        if (key == null) continue;
+        (batch ??= db.batch()).insert('library_path_keys', {
+          'item_id': row['id'],
+          'path_key': key,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      await batch?.commit(noResult: true);
+      if (rows.length < pageSize) return;
+      lastId = rows.last['id'] as String;
     }
   }
 

@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/services/media3_playback_deck.dart';
+import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/usb_output.dart';
 
 class _Deck implements PlaybackDeck, QueuedPlaybackDeck {
   _Deck(this.name);
@@ -60,8 +63,13 @@ class _Deck implements PlaybackDeck, QueuedPlaybackDeck {
   @override
   Future<void> setPlaybackRate(double rate) async => calls.add('rate $rate');
   @override
-  Future<void> setNetworkSource(String url, {bool arriving = false}) async =>
-      calls.add('url $url');
+  Future<void> setNetworkSource(String url, {bool arriving = false}) async {
+    calls.add('url $url');
+    if (failure case final error?) throw error;
+  }
+
+  /// What a stream fails to load with.
+  Object? failure;
   @override
   Future<void> setFileSource(
     String path, {
@@ -136,17 +144,21 @@ void main() {
   late List<_Deck> media3;
   late Media3EngineDeck deck;
 
+  /// What the next media3 deck fails to load a stream with.
+  Object? failure;
+
   Media3EngineDeck create(_Deck primary, List<_Deck> created) =>
       Media3EngineDeck(
         audioplayers: primary,
         createMedia3: () {
-          final deck = _Deck('media3');
+          final deck = _Deck('media3')..failure = failure;
           created.add(deck);
           return deck;
         },
       );
 
   setUp(() {
+    failure = null;
     audioplayers = _Deck('audioplayers');
     media3 = [];
     deck = create(audioplayers, media3);
@@ -195,6 +207,74 @@ void main() {
     },
   );
 
+  group('Dolby with a direct output on', () {
+    const route = MethodChannel('com.zarz.mornye/audio_route');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final asked = <String>[];
+
+    setUp(() {
+      asked.clear();
+      messenger.setMockMethodCallHandler(route, (call) async {
+        expect(call.method, 'channels');
+        final path = (call.arguments as Map)['path'] as String;
+        asked.add(path);
+        return path.contains('surround') ? 6 : 2;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(route, null);
+        usbAudioStatus.value = const UsbAudioStatus();
+        usbOutput.value = null;
+      });
+    });
+
+    test('stereo goes to the output, surround to media3', () async {
+      deck.rememberSourceFormat('/stereo.mp4', 'ac4');
+      await deck.setFileSource('/stereo.mp4', preferBitPerfect: true);
+      expect(deck.activeDeck, same(audioplayers));
+      deck.rememberSourceFormat('/surround.m4a', 'ec-3');
+      await deck.setFileSource('/surround.m4a', preferBitPerfect: true);
+      expect(deck.activeDeck, same(media3.single));
+      deck.rememberSourceFormat('/song.flac', 'flac');
+      await deck.setFileSource('/song.flac', preferBitPerfect: true);
+      expect(deck.activeDeck, same(audioplayers));
+      expect(audioplayers.calls.last, 'file /song.flac bit-perfect');
+      expect(asked, ['/stereo.mp4', '/surround.m4a']);
+    });
+
+    test('a file the library knows no codec of is looked into', () async {
+      await deck.setFileSource('/surround.ec3', preferBitPerfect: true);
+      expect(deck.activeDeck, same(media3.single));
+    });
+
+    test('without a direct output its channels are never asked for', () async {
+      deck.rememberSourceFormat('/surround.m4a', 'eac3');
+      await deck.setFileSource('/surround.m4a');
+      expect(deck.activeDeck, same(media3.single));
+      expect(asked, isEmpty);
+    });
+
+    test('says why the output rests, until the next song', () async {
+      await deck.setFileSource('/surround.ec3', preferBitPerfect: true);
+      expect(usbAudioStatus.value.reason, 'channels_unsupported');
+      expect(usbAudioStatus.value.channels, 6);
+      playbackMedia3Engine.value = true;
+      await deck.setNetworkSource('http://127.0.0.1/songs/1');
+      expect(usbAudioStatus.value.reason, 'idle');
+
+      usbOutput.value = const UsbOutput(connected: false);
+      await deck.setFileSource('/surround.ec3', preferBitPerfect: true);
+      expect(usbAudioStatus.value.reason, 'no_usb');
+      // The hi-res player is the phone's own output.
+      await deck.setFileSource(
+        '/surround.ec3',
+        preferBitPerfect: true,
+        dapExclusive: true,
+      );
+      expect(usbAudioStatus.value.reason, 'channels_unsupported');
+    });
+  });
+
   test('ALAC reaches media3 for local, network and queued songs', () async {
     await deck.setFileSource('/track.alac');
     expect(deck.activeDeck, same(media3.single));
@@ -213,6 +293,103 @@ void main() {
     deck.rememberSourceFormat(container, 'aac');
     await deck.setNetworkSource(container);
     expect(deck.activeDeck, same(audioplayers));
+  });
+
+  test(
+    'streamed Opus uses media3 for seeks, including queued and opaque URLs',
+    () async {
+      const stream = 'http://127.0.0.1:1234/song.OPUS?version=1';
+      await deck.setNetworkSource(stream);
+      expect(deck.activeDeck, same(media3.single));
+      const opaque = 'https://example.com/stream/123';
+      deck.rememberSourceFormat(opaque, 'opus');
+      expect(
+        await deck.queueNextSource(opaque, volume: 1, onStarted: () {}),
+        isTrue,
+      );
+      deck.rememberSourceFormat(opaque, 'opus');
+      await deck.setNetworkSource(opaque);
+      expect(deck.activeDeck, same(media3.single));
+      await deck.setNetworkSource(opaque);
+      expect(deck.activeDeck, same(audioplayers));
+    },
+  );
+
+  test(
+    'local, arriving and cleartext LAN Opus keep their original route',
+    () async {
+      await deck.setFileSource('/song.opus');
+      await deck.setNetworkSource('http://127.0.0.1/song.opus', arriving: true);
+      await deck.setNetworkSource('http://192.168.1.2/song.opus');
+      expect(media3, isEmpty);
+      expect(deck.activeDeck, same(audioplayers));
+    },
+  );
+
+  group('podcast episodes', () {
+    const stream = 'https://example.com/episode.mp3';
+    void remember(String location) =>
+        deck.rememberSourceFormat(location, 'mp3', episode: true);
+
+    test('play through media3, streamed, downloaded and queued', () async {
+      remember(stream);
+      await deck.setNetworkSource(stream);
+      expect(deck.activeDeck, same(media3.single));
+      remember('/episode.mp3');
+      expect(
+        await deck.queueNextSource('/episode.mp3', volume: 1, onStarted: () {}),
+        isTrue,
+      );
+      remember('/episode.mp3');
+      await deck.setFileSource('/episode.mp3');
+      expect(deck.activeDeck, same(media3.single));
+      expect(audioplayers.calls, ['stop']);
+    });
+
+    test('leave songs on the platform player', () async {
+      remember('/proc/self/fd/7');
+      deck.rememberSourceFormat('/proc/self/fd/7', 'mp3');
+      await deck.setFileSource('/proc/self/fd/7');
+      remember(stream);
+      await deck.setNetworkSource(stream);
+      await deck.setNetworkSource('https://example.com/song.mp3');
+      expect(deck.activeDeck, same(audioplayers));
+      expect(media3.single.calls, isNot(contains('file /proc/self/fd/7')));
+    });
+
+    test('stay with a chosen direct output', () async {
+      remember('/episode.mp3');
+      await deck.setFileSource(
+        '/episode.mp3',
+        preferBitPerfect: true,
+        directUsb: true,
+      );
+      expect(media3, isEmpty);
+    });
+
+    test('stream on the platform player when media3 cannot decode', () async {
+      failure = const Media3PlaybackException(
+        'unsupported',
+        errorCode: 'ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED',
+      );
+      remember(stream);
+      await deck.setNetworkSource(stream);
+      expect(deck.activeDeck, same(audioplayers));
+      expect(audioplayers.calls, contains('url $stream'));
+    });
+
+    test('report a lost connection at once', () async {
+      failure = const Media3PlaybackException(
+        'offline',
+        errorCode: 'ERROR_CODE_IO_NETWORK_CONNECTION_FAILED',
+      );
+      remember(stream);
+      await expectLater(
+        deck.setNetworkSource(stream),
+        throwsA(isA<Media3PlaybackException>()),
+      );
+      expect(audioplayers.calls, isNot(contains('url $stream')));
+    });
   });
 
   test('reports what the deck playing now does with speed and pitch', () async {
@@ -303,6 +480,41 @@ void main() {
     );
   });
 
+  test('mixer recovery only retries local playback errors', () async {
+    playbackMedia3Engine.value = true;
+    final failedTrack = PlatformException(
+      code: 'source_error',
+      details: {'errorCode': 'ERROR_CODE_AUDIO_TRACK_INIT_FAILED'},
+    );
+    await deck.setNetworkSource('https://example.com/song.flac');
+    expect(deck.fallbackFor(failedTrack), isNull);
+    await deck.setFileSource('/song.dsf', requiresDsd: true);
+    expect(deck.fallbackFor(failedTrack), isNull);
+    await deck.setFileSource('/song.flac');
+    expect(deck.fallbackFor(failedTrack), AndroidMixer.mediaPlayer);
+    await deck.retryFile('/song.flac', AndroidMixer.mediaPlayer);
+    expect(deck.fallbackFor(failedTrack), isNull);
+    for (final reason in ['MEDIA_ERROR_IO', 'MEDIA_ERROR_TIMED_OUT']) {
+      expect(
+        deck.fallbackFor(
+          PlatformException(
+            code: 'AndroidAudioError',
+            details: 'MEDIA_ERROR_UNKNOWN {what:1}, $reason',
+          ),
+        ),
+        isNull,
+      );
+    }
+    final rejected = PlatformException(
+      code: 'AndroidAudioError',
+      details: 'MEDIA_ERROR_UNKNOWN {what:1}, MEDIA_ERROR_UNKNOWN {extra:-38}',
+    );
+    expect(deck.fallbackFor(rejected), AndroidMixer.compatibility);
+    await deck.retryFile('/song.flac', AndroidMixer.compatibility);
+    expect(deck.fallbackFor(rejected), isNull);
+    expect(deck.fallbackFor(failedTrack), isNull);
+  });
+
   test('a change mid-song applies from the next song', () async {
     final states = <PlaybackDeckState>[];
     deck.onPlayerStateChanged.listen(states.add);
@@ -391,6 +603,9 @@ void main() {
 
     await deck.setFileSource('/two.flac');
     expect(audioplayers.calls.last, 'file /two.flac');
+    playbackMedia3Engine.value = false;
+    await deck.setNetworkSource('http://127.0.0.1/song.opus');
+    expect(audioplayers.calls.last, 'url http://127.0.0.1/song.opus');
     expect(created, 1);
   });
 

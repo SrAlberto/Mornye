@@ -27,6 +27,7 @@ import 'package:mornye/widgets/settings_group.dart'
     show materialPhoneLayout, materialWideLayout;
 import 'package:mornye/widgets/song_menu/menu_kind.dart';
 import 'package:mornye/widgets/song_menu/song_menu_sheet.dart';
+import 'package:mornye/widgets/tv/tv_room.dart' show tvRoom;
 
 export 'package:mornye/widgets/song_menu/menu_kind.dart' show MenuKind;
 export 'package:mornye/widgets/song_menu/song_menu_sheet.dart' show MenuSubject;
@@ -40,12 +41,14 @@ class ContextMenuAction {
     required this.onSelected,
     this.destructive = false,
     this.checked = false,
+    this.way,
     this.kind,
     this.hosted,
     this.short,
     this.value,
     this.art,
     this.progress,
+    this.switched,
     this.stays = false,
     this.live,
   });
@@ -76,6 +79,10 @@ class ContextMenuAction {
   /// How far the work it started is, which fills its button.
   final double? progress;
 
+  /// Draws the row with a switch in this position on Material's song menu,
+  /// which closes once the switch has turned.
+  final bool? switched;
+
   /// Whether the menu stays open and shows the change in place, as a heart
   /// that fills. Its new state comes from [live].
   final bool stays;
@@ -90,6 +97,17 @@ class ContextMenuAction {
   /// Marks the active choice of a toggle, such as Favorite.
   final bool checked;
 
+  /// The way a checked sort order runs, at the row's end in place of the
+  /// check. Choosing the row again turns it round.
+  final ({String name, bool ascending})? way;
+
+  /// What marks the row's end while it is [checked].
+  IconData get _endMark => switch (way?.ascending) {
+    null => Icons.check,
+    true => Icons.arrow_upward,
+    false => Icons.arrow_downward,
+  };
+
   /// The same row, which only runs while [allowed].
   ContextMenuAction when(bool Function() allowed) {
     final (run, live) = (onSelected, this.live);
@@ -102,10 +120,12 @@ class ContextMenuAction {
       value: value,
       art: art,
       progress: progress,
+      switched: switched,
       stays: stays,
       live: live == null ? null : (ref) => live(ref).when(allowed),
       destructive: destructive,
       checked: checked,
+      way: way,
       onSelected: run == null
           ? null
           // A menu waits for the future of a hosted row.
@@ -229,8 +249,10 @@ Future<bool> showContextMenu(
   final placed =
       named != null ||
       visible.any((group) => group.any((action) => action.kind != null));
-  if (!keepAnchored &&
-      (materialPhoneLayout(context) || placed && materialWideLayout(context))) {
+  if (tvRoom(context) ||
+      !keepAnchored &&
+          (materialPhoneLayout(context) ||
+              placed && materialWideLayout(context))) {
     return showSongMenu(
       context,
       at: position,
@@ -318,7 +340,8 @@ Future<bool> _showExpressiveContextMenu(
             leading: icons ? AppIcon(action.icon, size: 20) : null,
             // A wide menu also marks the choice at the row's end, as a
             // phone picker does.
-            trailing: wide ? const AppIcon(Icons.check, size: 20) : null,
+            trailing: wide ? AppIcon(action._endMark, size: 20) : null,
+            trailingText: action.way?.name,
             selected: true,
             enabled: action.onSelected != null,
           )
@@ -335,7 +358,8 @@ Future<bool> _showExpressiveContextMenu(
   final anchor = Rect.fromLTWH(point.dx, point.dy, 0, 0);
   // A point anchor gives the narrowest menu, which cuts longer labels.
   final fit = menuFittingLabels(context, [
-    for (final action in actions) (label: action.label, leading: icons),
+    for (final action in actions)
+      (label: action.label, leading: icons, end: action.way?.name),
   ], anchor);
   var width = fit.width;
   var fitted = fit.theme;
@@ -1018,7 +1042,14 @@ class _MaterialContextMenuState extends State<_MaterialContextMenu> {
                 color: action.destructive ? colorScheme.error : null,
               ),
               trailingIcon: action.checked
-                  ? const AppIcon(Icons.check, size: 20)
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 8,
+                      children: [
+                        if (action.way?.name case final name?) Text(name),
+                        AppIcon(action._endMark, size: 20),
+                      ],
+                    )
                   : null,
               onPressed: action.onSelected == null
                   ? null

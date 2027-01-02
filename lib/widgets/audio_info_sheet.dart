@@ -36,6 +36,23 @@ import 'package:mornye/widgets/motion/glyph_swap.dart';
 import 'package:mornye/widgets/playback_source_label.dart';
 import 'package:mornye/widgets/settings_group.dart';
 
+/// The way the sound takes to the output, whatever the song itself is.
+String audioInfoSignalPathLabel(
+  AppLocalizations l10n, {
+  required bool cast,
+  required bool direct,
+  required bool exclusive,
+  required String driver,
+}) {
+  if (cast) return l10n.audioInfoDeviceType('cast');
+  if (direct && driver == 'usb_direct') return l10n.audioInfoPathDirect;
+  if ((direct && driver == 'aaudio_exclusive') || exclusive) {
+    return l10n.audioInfoPathExclusive;
+  }
+  if (direct && driver == 'android') return l10n.audioInfoPathAndroidUsb;
+  return l10n.audioInfoPathSystem;
+}
+
 /// Technical details of the playing track, from the file through the
 /// processing chain to the output device. [linkSources] names the Mornye
 /// Link devices behind network sources (`linkSourceNamesProvider`).
@@ -241,6 +258,7 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
   Listenable _buildFactsListenable() => Listenable.merge([
     widget.metadata,
     usbAudioStatus,
+    usbHardwareVolume,
     playbackEqualizer,
     playbackExclusiveStatus,
     playbackExclusiveOutput,
@@ -272,6 +290,7 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet>
         route: _route,
         stream: _stream,
         usb: usbAudioStatus.value,
+        usbVolume: usbHardwareVolume.value,
         equalizer: playbackEqualizer.value,
         processing: musicPlayerRuntime.handler?.processing,
         settings: musicPlayerRuntime.settings,
@@ -684,6 +703,7 @@ class _AudioFacts {
     required this.route,
     required this.stream,
     required this.usb,
+    required this.usbVolume,
     required this.equalizer,
     required this.processing,
     required this.settings,
@@ -700,6 +720,11 @@ class _AudioFacts {
   final AudioRouteInfo? route;
   final AudioRouteStream? stream;
   final UsbAudioStatus usb;
+  final UsbVolumeState? usbVolume;
+  UsbVolumeState? get _softwareControl =>
+      direct && usb.driver == 'usb_direct' && usbVolume?.software == true
+      ? usbVolume
+      : null;
   final EqualizerSettings equalizer;
   final PlaybackProcessing? processing;
   final AppSettings settings;
@@ -863,17 +888,14 @@ class _AudioFacts {
   }
 
   List<_Fact> _processing() {
-    final String signalPath;
     final cast = processing?.castDevice != null;
-    if (cast) {
-      signalPath = l10n.audioInfoDeviceType('cast');
-    } else if (direct && usb.driver == 'usb_direct') {
-      signalPath = l10n.audioInfoPathDirect;
-    } else if ((direct && usb.driver == 'aaudio_exclusive') || exclusive) {
-      signalPath = l10n.audioInfoPathExclusive;
-    } else {
-      signalPath = l10n.audioInfoPathSystem;
-    }
+    final signalPath = audioInfoSignalPathLabel(
+      l10n,
+      cast: cast,
+      direct: direct,
+      exclusive: exclusive,
+      driver: usb.driver,
+    );
     final eq = !equalizer.enabled
         ? l10n.audioInfoOff
         : direct || cast
@@ -894,7 +916,7 @@ class _AudioFacts {
     return [
       _Fact(l10n.audioInfoPlayer, l10n.audioInfoPlayerValue),
       _Fact(l10n.audioInfoSignalPath, signalPath),
-      if (!cast && (settings.usbBitPerfect || usb.reason != 'idle'))
+      if (!cast && (settings.usbBitPerfect || direct))
         _Fact(l10n.usbBitPerfect, usbOutputStatusLabel(l10n, usb)),
       if (!cast && !direct && decoder != null)
         _Fact(
@@ -954,6 +976,7 @@ class _AudioFacts {
         (processing?.normalizationGain ?? 1) * (processing?.gain ?? 1),
     tempo: processing?.autoMixRate ?? 1,
     softwareVolume: softwareVolume,
+    usbSoftwareDb: _softwareControl?.currentDb ?? 0,
     lossySource: usb.lossy,
     resampled: usb.outputSampleRate != null,
   );
@@ -1090,7 +1113,9 @@ class _AudioFacts {
         ),
       if (route?.headTracking == true)
         _Fact(l10n.audioInfoHeadTracking, l10n.audioInfoSupported),
-      if (route?.fixedVolume == true || direct)
+      if (_softwareControl case final level?)
+        _Fact(l10n.usbSoftwareVolume, level.dbLabel(level.currentDb))
+      else if (route?.fixedVolume == true || direct)
         _Fact(l10n.nowPlayingVolume, l10n.audioInfoFixedVolume)
       else if (volume != null)
         _Fact(

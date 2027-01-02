@@ -32,6 +32,7 @@ class _PlaceUpright extends StatelessWidget {
       },
       child: CustomScrollView(
         controller: page._scroll,
+        dragStartBehavior: DragStartBehavior.down,
         physics: page._pull.physics,
         slivers: [
           SliverPersistentHeader(
@@ -71,14 +72,15 @@ class _PlaceUpright extends StatelessWidget {
         ],
       ),
     );
-    if (!isDesktopPlatform) return options;
+    if (!isDesktopPlatform) return _AboveKeyboard(child: options);
+    final asideTop = head.top + (PlaceHead.bar - kToolbarHeight) / 2 + 4;
     return Stack(
       fit: StackFit.expand,
       children: [
         page._makingRoom(options),
-        if (page._asidePage() case final aside?)
+        if (page._asidePage(above: asideTop) case final aside?)
           Positioned.fill(
-            top: head.top + (PlaceHead.bar - kToolbarHeight) / 2 + 4,
+            top: asideTop,
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: margin - 16),
               child: aside,
@@ -120,56 +122,31 @@ class _UprightHead extends SliverPersistentHeaderDelegate {
   @override
   Widget build(BuildContext context, double shrunk, bool overlaps) {
     final place = page._place;
-    final scheme = Theme.of(context).colorScheme;
     final l10n = context.l10n;
     final route = page._route;
     final width = MediaQuery.widthOf(context);
     final room = head.picture(width, shrunk);
     final margin = room.left;
-    // Keep the tabs with the bottom of the growing picture. A distant
-    // tile should not carry the tabs all the way across the list.
-    double tabTravel() =>
-        ((route.tileRect(place)?.bottom ?? room.bottom + 48) - room.bottom)
-            .clamp(0.0, head.travel + PlaceTabs.height);
-    final under = ((shrunk - head.travel) / 24).clamp(0.0, 1.0);
-    final ground = overlaps || under > 0 ? 1.0 : 0.0;
+    final labelRoom = placeLabelRoom(context);
+    final motion = page.ref.read(placeMotionProvider);
+    final title = place.title(l10n);
     final bar = Positioned(
       key: const ValueKey('settings-place-bar'),
       left: 0,
       right: 0,
       top: head.top + (PlaceHead.bar - kToolbarHeight) / 2,
       height: kToolbarHeight,
-      child: _UprightBar(page: page, title: place.title(l10n)),
+      child: _UprightBar(page: page, title: title),
     );
     final stack = Stack(
       clipBehavior: Clip.none,
       children: [
+        // The options pass under the head, which frosts them.
         Positioned.fill(
-          child: FadeTransition(
-            opacity: page._opening.drive(_rowsRamp),
-            child: ColoredBox(color: scheme.surface),
-          ),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          top: head.max - shrunk.clamp(0, head.travel),
-          height: 14,
-          child: IgnorePointer(
-            child: Opacity(
-              opacity: ground,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      scheme.surface,
-                      scheme.surface.withValues(alpha: 0),
-                    ],
-                  ),
-                ),
-              ),
+          child: AbsorbPointer(
+            child: TopBarFrost(
+              presence: page._rowFade.opacity,
+              toFoot: head.tabs,
             ),
           ),
         ),
@@ -179,13 +156,14 @@ class _UprightHead extends SliverPersistentHeaderDelegate {
             right: 0,
             top: room.bottom + 10,
             child: page._rowFade.fade(
-              child: AnimatedBuilder(
-                animation: page._opening,
-                builder: (context, tabs) => RepaintingTranslation(
-                  distance: page._opening.drive(
-                    Tween(begin: tabTravel(), end: 0.0),
+              child: RepaintingTranslation(
+                distance: page._opening.drive(
+                  _TabTravel(
+                    route,
+                    place,
+                    room.bottom,
+                    head.travel + PlaceTabs.height,
                   ),
-                  child: tabs,
                 ),
                 child: PlaceTabs(
                   parts: parts,
@@ -216,16 +194,16 @@ class _UprightHead extends SliverPersistentHeaderDelegate {
                     ? open.clamp(0.0, 1.0)
                     : route.tileOpacity(place),
                 child: PlaceTileBox(
-                  motion: page.ref.read(placeMotionProvider),
+                  motion: motion,
                   place: place,
                   part: page._part,
                   pose: PlaceTilePose(
                     open: open,
-                    labelRoom: placeLabelRoom(context),
+                    labelRoom: labelRoom,
                     tileSize: tile == null ? null : route.tiles?.sizeOf(place),
                     headSize: room.size,
                   ),
-                  title: place.title(l10n),
+                  title: title,
                   fact: facts[place]!,
                   broad: page._isBroad(place),
                   change: change,
@@ -237,7 +215,7 @@ class _UprightHead extends SliverPersistentHeaderDelegate {
         ),
         if (head.scrolls) ...[
           _LiveDevices(page: page, at: room),
-          if (shrunk > 0) ..._overPicture(scheme),
+          if (shrunk > 0 && shrunk < head.travel) _overPicture(shrunk),
           bar,
         ] else
           Positioned.fromRect(
@@ -251,39 +229,38 @@ class _UprightHead extends SliverPersistentHeaderDelegate {
     return SizedBox.expand(child: stack);
   }
 
-  /// The ground of the bar, for a picture that scrolls away under it.
-  List<Widget> _overPicture(ColorScheme scheme) => [
-    Positioned(
-      left: 0,
-      right: 0,
-      top: 0,
-      height: head.pictureTop + 14,
-      child: IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              stops: [0, head.pictureTop / (head.pictureTop + 14), 1],
-              colors: [
-                scheme.surface,
-                scheme.surface,
-                scheme.surface.withValues(alpha: 0),
-              ],
-            ),
-          ),
-        ),
+  /// The bar's own frost, for a picture that scrolls away under it.
+  Widget _overPicture(double shrunk) => Positioned(
+    left: 0,
+    right: 0,
+    top: 0,
+    height: head.pictureTop,
+    // Nothing of the picture takes a click through the bar.
+    child: AbsorbPointer(
+      child: TopBarFrost(
+        presence: page._rowFade.opacity,
+        amount: math.min(1, shrunk / TopBarFrost.ramp),
       ),
     ),
-    // Nothing of the picture takes a click through the bar.
-    Positioned(
-      left: 0,
-      right: 0,
-      top: 0,
-      height: head.pictureTop,
-      child: const AbsorbPointer(),
-    ),
-  ];
+  );
+}
+
+/// Keep the tabs with the moving picture, within reach of the list. The
+/// source tile can still be settling or scrolling back into view.
+class _TabTravel extends Animatable<double> {
+  const _TabTravel(this.route, this.place, this.bottom, this.limit);
+
+  final SettingsPlaceRoute route;
+  final SettingsPlace place;
+  final double bottom;
+  final double limit;
+
+  @override
+  double transform(double open) {
+    if (open == 1 || open <= _rowsRamp.from) return 0;
+    final start = route.tileRect(place)?.bottom ?? bottom + 48;
+    return (start - bottom).clamp(0.0, limit) * (1 - open);
+  }
 }
 
 /// Back, the place's name and the search, over the picture.
@@ -349,6 +326,14 @@ class _PictureSwipe extends StatelessWidget {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragDown: (_) {
+        if (!page._dragBack.isAnimating) return;
+        // Hold the visible offset while the gesture is being decided. A
+        // tap or a vertical scroll releases it through the cancel callback.
+        page._dragBack.stop();
+        page._swipe = 0;
+      },
       onHorizontalDragStart: (_) {
         page._swipe = 0;
         page._dragBack.stop();

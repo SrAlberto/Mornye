@@ -4,6 +4,7 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/home_layout.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/desktop_platform.dart';
@@ -13,7 +14,7 @@ import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/app_switch.dart';
-import 'package:mornye/widgets/reorder_lift.dart';
+import 'package:mornye/widgets/reorder_lift.dart' show DragHandleArea;
 import 'package:mornye/widgets/reorderable_priority_item.dart';
 import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_group.dart';
@@ -68,8 +69,13 @@ class HomeLayoutPage extends ConsumerWidget {
         .setHomeLayout(home.arranged(layout, listed));
   }
 
+  // Home and the hold menu open the page too, not only Settings.
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) => MornyeSettingsTheme(
+    child: Consumer(builder: (context, ref, _) => _page(context, ref)),
+  );
+
+  Widget _page(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final mornye = context.isMornye;
@@ -115,7 +121,7 @@ class HomeLayoutPage extends ConsumerWidget {
     final rows = List<_SectionRow?>.filled(sections.length, null);
     final list = SliverReorderableList(
       proxyDecorator: priorityDragProxy(context),
-      onReorderStart: reorderPickUpTick(context),
+      onReorderStart: priorityPickUpTick(context),
       itemCount: sections.length,
       onReorderItem: (from, to) => _reorder(ref, home, from, to),
       itemBuilder: (context, index) =>
@@ -320,11 +326,13 @@ class _SectionRow extends ConsumerWidget {
     return Padding(
       padding: EdgeInsets.only(bottom: priorityRowGap(context, last: last)),
       child: Material(
-        color: settingsGroupColor(context),
+        color: MornyeSettingsTheme.desktopList(context)
+            ? MornyeSettingsTheme.desktopGroupColor(context)
+            : settingsGroupColor(context),
         borderRadius: priorityRowRadius(context, first: first, last: last),
         clipBehavior: Clip.antiAlias,
-        child: _dragged(
-          index,
+        child: _lined(
+          context,
           Padding(
             padding: const EdgeInsetsDirectional.fromSTEB(16, 10, 4, 10),
             child: Row(
@@ -354,7 +362,7 @@ class _SectionRow extends ConsumerWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyLarge?.copyWith(
                           color: onRow,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: context.isMornye ? null : FontWeight.w500,
                         ),
                       ),
                       Text(
@@ -379,12 +387,12 @@ class _SectionRow extends ConsumerWidget {
                 if (index == null)
                   const SizedBox(width: 48)
                 else
-                  ReorderableDragStartListener(
+                  DragHandleArea(
                     index: index,
                     child: SizedBox.square(
                       dimension: 48,
                       child: Icon(
-                        Icons.drag_handle,
+                        context.adaptiveIcon(Icons.drag_handle),
                         color: colorScheme.onSurfaceVariant,
                       ),
                     ),
@@ -397,7 +405,15 @@ class _SectionRow extends ConsumerWidget {
     );
   }
 
-  static Widget _dragged(int? index, Widget row) => index == null
-      ? row
-      : ReorderableDelayedDragStartListener(index: index, child: row);
+  /// [row], dragged by a long press, over the line of Mornye's group.
+  Widget _lined(BuildContext context, Widget row) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (index case final index?)
+        DragHandleArea.held(index: index, child: row)
+      else
+        row,
+      priorityRowLine(context, last: last),
+    ],
+  );
 }

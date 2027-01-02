@@ -11,11 +11,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/controllers/player_metadata_controller.dart';
 import 'package:mornye/models/library_collections.dart';
 import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
 import 'package:mornye/models/unified_library_item.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/app_icon_service.dart';
 import 'package:mornye/services/app_state_database.dart';
+import 'package:mornye/services/automatic_preamp.dart';
 import 'package:mornye/services/autoplay_personalization.dart';
 import 'package:mornye/services/autoplay_history.dart';
 import 'package:mornye/services/autoplay_ranker.dart';
@@ -33,6 +35,7 @@ import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/library_mixes.dart' show LibraryMixKind;
 import 'package:mornye/services/library_search.dart';
 import 'package:mornye/services/listening_statistics.dart';
+import 'package:mornye/services/link/desktop/link_arriving_files.dart';
 import 'package:mornye/services/link/desktop/link_player.dart';
 import 'package:mornye/services/link/features/link_desktop_remote.dart';
 import 'package:mornye/services/link/features/link_handoff.dart';
@@ -43,12 +46,15 @@ import 'package:mornye/services/link/features/link_track_refs.dart';
 import 'package:mornye/services/link/features/link_track_resolver.dart';
 import 'package:mornye/services/link/link_protocol.dart';
 import 'package:mornye/services/direct_usb_handover.dart';
+import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/media_library_browser.dart';
+import 'package:mornye/services/media_kit_playback_deck.dart';
 import 'package:mornye/services/media3_playback_deck.dart'
-    show Media3EngineDeck;
+    show Media3EngineDeck, Media3PlaybackException;
 import 'package:mornye/services/music_playback_deck.dart'
     show
         AudioplayersPlaybackDeck,
+        HiResPlaybackFailure,
         UsbAudioStatus,
         UsbVolumeState,
         usbAudioStatus,
@@ -59,8 +65,10 @@ import 'package:mornye/services/network_playback_cache.dart';
 import 'package:mornye/services/network_storage_service.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/playback_normalization.dart' show volumeOfGain;
 import 'package:mornye/services/playback_notification.dart';
 import 'package:mornye/services/remote_playback.dart';
+import 'package:mornye/services/song_parts.dart';
 import 'package:mornye/services/source_deletion_events.dart';
 import 'package:mornye/services/source_metadata_events.dart';
 import 'package:mornye/services/suggestion_outcomes.dart';
@@ -73,10 +81,13 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart'
     show databaseFactoryFfi, sqfliteFfiInit;
 
-import 'support/fixed_settings.dart';
 import 'support/animated_cover.dart';
+import 'support/async_utils.dart' show until;
+import 'support/fake_mpv_engine.dart';
+import 'support/fixed_settings.dart';
 import 'support/link_fakes.dart';
 import 'support/playback_library_rows.dart';
+import 'support/subsonic_fixture.dart';
 import 'support/virtual_time.dart';
 
 /// A NAS download of a three-byte song, held until [release] completes.
@@ -105,6 +116,8 @@ class _NasTransfer implements NetworkPlaybackTransfer {
   @override
   void close() {}
 }
+
+class _LoopbackHttp extends HttpOverrides {}
 
 class _Deck implements PlaybackDeck {
   @override
@@ -212,7 +225,29 @@ class _DarwinDeck extends _AlbumDeck implements AudioplayersPlaybackDeck {
   bool get appliesEqualizer => false;
 
   @override
+  bool get takesSongsApart => false;
+
+  @override
   Future<void> refreshNativeStatus() async {}
+}
+
+class _IndexingDeck extends _DarwinDeck {
+  _IndexingDeck() : super('phone');
+
+  Completer<void>? indexing;
+  final played = <String>[];
+
+  @override
+  Future<void> seek(Duration value) async {
+    if (indexing case final barrier?) await barrier.future;
+    await super.seek(value);
+  }
+
+  @override
+  Future<void> resume() {
+    played.add(sources.last);
+    return super.resume();
+  }
 }
 
 class _UsbDeck extends _Deck {
@@ -278,6 +313,78 @@ class _AlbumDeck extends _CastDeck {
   Future<void> dispose() async {
     await positions.close();
     await super.dispose();
+  }
+}
+
+class _AndroidDeck extends _AlbumDeck {
+  Object? openError;
+  Object? resumeError;
+  Object? seekError;
+  int plays = 0;
+
+  @override
+  bool get needsSourceReload => switch (resumeError) {
+    PlatformException(details: 'route_changed') => true,
+    _ => false,
+  };
+
+  @override
+  Future<void> setFileSource(
+    String path, {
+    bool preferBitPerfect = false,
+    bool directUsb = false,
+    bool allowDop = false,
+    bool requiresDsd = false,
+    bool allowFixedVolume = false,
+    bool dapExclusive = false,
+    int usbMaxSampleRate = 0,
+    bool usbDitherHighPass = false,
+  }) async {
+    await super.setFileSource(
+      path,
+      preferBitPerfect: preferBitPerfect,
+      dapExclusive: dapExclusive,
+      directUsb: directUsb,
+      allowDop: allowDop,
+      requiresDsd: requiresDsd,
+      allowFixedVolume: allowFixedVolume,
+      usbMaxSampleRate: usbMaxSampleRate,
+      usbDitherHighPass: usbDitherHighPass,
+    );
+    if (openError case final error?) throw error;
+  }
+
+  @override
+  Future<void> seek(Duration value) async {
+    if (seekError case final error?) {
+      seekError = null;
+      throw error;
+    }
+    await super.seek(value);
+  }
+
+  @override
+  Future<void> resume() async {
+    if (resumeError case final error?) throw error;
+    plays++;
+    await super.resume();
+  }
+}
+
+class _BackgroundDeck extends _AndroidDeck {
+  Future<void> Function()? duringPause;
+
+  @override
+  Future<void> pause() async {
+    await super.pause();
+    states.add(state);
+    await duringPause?.call();
+  }
+
+  @override
+  Future<void> resume() async {
+    await super.resume();
+    states.add(state);
   }
 }
 
@@ -364,9 +471,12 @@ class _DelayedSeekDeck extends _Deck {
   final seekStarted = Completer<void>();
   final seekBarrier = Completer<void>();
   final seekSources = <String>[];
+  final requests = <Duration>[];
 
   @override
   Future<void> seek(Duration value) async {
+    requests.add(value);
+    if (seekStarted.isCompleted) return super.seek(value);
     seekStarted.complete();
     await seekBarrier.future;
     seekSources.add(sources.last);
@@ -394,6 +504,16 @@ class _TickingDeck extends _Deck {
   Future<void> dispose() async {
     await positionEvents.close();
     await super.dispose();
+  }
+}
+
+class _PhoneDeck extends _TickingDeck {
+  Future<void> Function()? beforeSeek;
+
+  @override
+  Future<void> seek(Duration value) async {
+    await beforeSeek?.call();
+    await super.seek(value);
   }
 }
 
@@ -805,8 +925,9 @@ class _Loved implements LibraryCollectionsDatabase {
   final keys = <String>{};
 
   @override
-  Future<bool> containsLovedTrack(String trackKey) async =>
-      keys.contains(trackKey);
+  Future<Set<String>> lovedKeysOf(Track track) async => {
+    if (keys.contains(trackCollectionKey(track))) trackCollectionKey(track),
+  };
 
   @override
   Future<void> upsertLovedEntry({
@@ -816,7 +937,8 @@ class _Loved implements LibraryCollectionsDatabase {
   }) async => keys.add(trackKey);
 
   @override
-  Future<void> deleteLovedEntry(String trackKey) async => keys.remove(trackKey);
+  Future<void> deleteLovedTracks(List<String> trackKeys) async =>
+      keys.removeAll(trackKeys);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -863,6 +985,7 @@ MusicPlayerRuntime _runtime({
   Future<Map<String, dynamic>> Function(String)? readNetworkMetadata,
   CoverStore? coverStore,
   Future<bool> Function()? callActive,
+  AutomaticPreamp? automaticPreamp,
 }) {
   if (isAndroid) {
     const channel = MethodChannel(
@@ -914,6 +1037,7 @@ MusicPlayerRuntime _runtime({
           readNetworkMetadata ?? NetworkMetadataService.instance.read,
       coverStore: coverStore,
       callActive: callActive ?? () async => false,
+      automaticPreamp: automaticPreamp,
       sessionDatabase: sessionDatabase ?? _SessionStore(),
       libraryDatabase: libraryDatabase,
       historyDatabase: historyDatabase,
@@ -950,6 +1074,9 @@ const _track = PlayableMedia(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  // A focused playback test can initialize preferences before any queue test.
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test(
     'Library search queue starts on demand if Next interrupts preparation',
@@ -1005,7 +1132,6 @@ void main() {
     late MusicPlayerHandler handler;
 
     setUp(() async {
-      SharedPreferences.setMockInitialValues({});
       ready = Completer<void>();
       deck = _CastDeck();
       var first = true;
@@ -1264,6 +1390,323 @@ void main() {
     final other = _runtime();
     other.configure(other.settings.copyWith(media3Engine: true));
     expect(playbackMedia3Engine.value, isFalse);
+  });
+
+  group('Android mixer recovery', () {
+    late _AndroidDeck primary;
+    late List<_AndroidDeck> alternates;
+    late PlayableMedia song;
+    final unsupported = PlatformException(
+      code: 'AndroidAudioError',
+      message: 'Android could not play this audio.',
+      details: 'MEDIA_ERROR_UNKNOWN {what:1}, MEDIA_ERROR_UNSUPPORTED',
+    );
+    const decoder = Media3PlaybackException(
+      'Android could not play this audio.',
+      errorCode: 'ERROR_CODE_DECODING_FAILED',
+      prepared: true,
+    );
+
+    setUp(() async {
+      primary = _AndroidDeck();
+      alternates = [];
+      final folder = await Directory.systemTemp.createTemp('android-mixer-');
+      addTearDown(() => folder.delete(recursive: true));
+      final file = await File('${folder.path}/local.flac').create();
+      song = PlayableMedia(
+        id: 'local',
+        source: file.path,
+        title: 'Local',
+        artist: 'Artist',
+        format: 'FLAC',
+        sampleRate: 44100,
+        bitDepth: 16,
+        duration: const Duration(minutes: 4, seconds: 35),
+      );
+      addTearDown(() => playbackMedia3Engine.value = false);
+    });
+
+    MusicPlayerRuntime runtime({
+      bool media3 = false,
+      bool hiRes = false,
+      Future<String?> Function(String, String, AppSettings)? recover,
+      Future<ContentUriPlaybackLease?> Function(String)? openLease,
+    }) {
+      final settings = AppSettings(
+        media3Engine: media3,
+        pauseOnMute: false,
+        usbBitPerfect: hiRes,
+        dapExclusive: hiRes,
+      );
+      return _runtime(
+        isAndroid: true,
+        settings: settings,
+        recoverMovedDownload: recover,
+        openPlaybackLease: openLease,
+        createDeck: (_) => Media3EngineDeck(
+          audioplayers: primary,
+          createMedia3: () {
+            final deck = _AndroidDeck();
+            alternates.add(deck);
+            return deck;
+          },
+        ),
+      )..configure(settings);
+    }
+
+    test('the mixer moves a document to media3 through a new lease', () async {
+      addTearDown(() {
+        playbackSongLevelsArmed.value = false;
+        playbackSongPartsModel.value = null;
+      });
+      const uri = 'content://music/document/42';
+      var opens = 0;
+      final handler = await runtime(
+        openLease: (source) async {
+          expect(source, uri);
+          return ContentUriPlaybackLease(
+            path: '/proc/self/fd/${++opens + 6}',
+            token: 'lease-$opens',
+            displayName: 'Song.flac',
+          );
+        },
+      ).initialize();
+      await handler.setQueueAndPlay([
+        PlayableMedia.fromJson({...song.toJson(), 'source': uri})!,
+      ]);
+      expect((await handler.readSongParts()).state, SongPartsState.off);
+      await handler.seek(const Duration(seconds: 20));
+      await handler.pause();
+
+      playbackSongPartsModel.value = '/model';
+      playbackSongLevelsArmed.value = true;
+      expect((await handler.readSongParts()).state, SongPartsState.preparing);
+      await until(
+        () => alternates.isNotEmpty && alternates.single.volumes.length > 1,
+      );
+      expect(primary.sources, ['/proc/self/fd/7']);
+      expect(alternates.single.sources, ['/proc/self/fd/8']);
+      expect(alternates.single.position, const Duration(seconds: 20));
+      expect(alternates.single.volumes, [0, 1]);
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(playbackTakesSongsApart.value, isTrue);
+      await handler.play();
+      expect(alternates.single.plays, 1);
+      expect(primary.plays, 1);
+    });
+
+    test('a rejected mixer after Hi-Res falls back for one song', () async {
+      final app = runtime(hiRes: true);
+      final handler = await app.initialize();
+      primary.openError = unsupported;
+      await handler.setQueueAndPlay([song, _track]);
+      expect(primary.outputOptions!['exclusive'], isTrue);
+      expect(alternates, hasLength(1));
+      expect(alternates.single.sources, [song.source]);
+      expect(alternates.single.outputOptions!['bitPerfect'], isFalse);
+      expect(alternates.single.plays, 1);
+      expect(handler.playbackState.value.errorMessage, isNull);
+      expect(app.settings.dapExclusive, isTrue);
+      expect(playbackMedia3Engine.value, isFalse);
+      primary.openError = null;
+      await handler.skipToNext();
+      expect(primary.sources, [song.source, _track.source]);
+      expect(primary.outputOptions!['exclusive'], isTrue);
+      expect(primary.plays, 1);
+    });
+
+    test(
+      'a late decoder failure resumes at 0:56 without a retry loop',
+      () async {
+        final handler = await runtime(media3: true).initialize();
+        await handler.setQueueAndPlay([song]);
+        await handler.seek(const Duration(seconds: 56));
+        alternates.single.states
+          ..addError(decoder)
+          ..addError(decoder);
+        await until(() => primary.plays == 1);
+        expect(primary.sources, [song.source]);
+        expect(primary.position.inMilliseconds, closeTo(56000, 300));
+        expect(handler.playbackState.value.queueIndex, 0);
+        expect(handler.playbackState.value.errorMessage, isNull);
+        expect(playbackMedia3Engine.value, isTrue);
+
+        primary.states.addError(unsupported);
+        await until(() => alternates.length == 2 && alternates.last.plays == 1);
+        alternates.last.states.addError(decoder);
+        await until(() => handler.playbackState.value.errorMessage != null);
+        expect(primary.plays, 1);
+        expect(alternates, hasLength(2));
+        expect(handler.mediaItem.value?.id, song.id);
+      },
+    );
+
+    test('an error on first resume also switches engines', () async {
+      primary.resumeError = unsupported;
+      final handler = await runtime().initialize();
+      await handler.setQueueAndPlay([song]);
+      expect(alternates.single.plays, 1);
+      expect(handler.playbackState.value.errorMessage, isNull);
+    });
+
+    test('a failed AAudio seek reopens at the requested position', () async {
+      final handler = await runtime(hiRes: true).initialize();
+      await handler.setQueueAndPlay([song]);
+      primary.seekError = const HiResPlaybackFailure();
+      await handler.seek(const Duration(seconds: 56));
+      expect(primary.plays, 2);
+      expect(primary.position.inMilliseconds, closeTo(56000, 300));
+      expect(primary.outputOptions!['bitPerfect'], isFalse);
+      expect(handler.playbackState.value.errorMessage, isNull);
+    });
+
+    test(
+      'an AAudio decode failure reopens the document with a new lease',
+      () async {
+        var opens = 0;
+        const uri = 'content://music/document/42';
+        final handler = await runtime(
+          hiRes: true,
+          openLease: (source) async {
+            expect(source, uri);
+            opens++;
+            return ContentUriPlaybackLease(
+              path: '/proc/self/fd/${opens + 6}',
+              token: 'lease-$opens',
+              displayName: 'Song.flac',
+            );
+          },
+        ).initialize();
+        await handler.setQueueAndPlay([
+          PlayableMedia.fromJson({...song.toJson(), 'source': uri})!,
+        ]);
+        primary.isDirect = true;
+        await handler.seek(const Duration(seconds: 20));
+        primary.states.addError(const HiResPlaybackFailure());
+        await until(() => primary.plays == 2);
+        expect(primary.sources, ['/proc/self/fd/7', '/proc/self/fd/8']);
+        expect(primary.position.inMilliseconds, closeTo(20000, 300));
+        expect(primary.outputOptions!['bitPerfect'], isFalse);
+        expect(primary.outputOptions!['exclusive'], isFalse);
+        expect(alternates, isEmpty);
+        expect(handler.playbackState.value.errorMessage, isNull);
+      },
+    );
+
+    test('a removed headset never sends a document to the speaker', () async {
+      var opens = 0;
+      final handler = await runtime(
+        hiRes: true,
+        openLease: (_) async => ContentUriPlaybackLease(
+          path: '/proc/self/fd/7',
+          token: 'lease-${++opens}',
+          displayName: 'Song.flac',
+        ),
+      ).initialize();
+      primary.resumeError = PlatformException(
+        code: 'aaudio_exclusive',
+        details: 'route_changed',
+      );
+      await handler.setQueueAndPlay([
+        PlayableMedia.fromJson({
+          ...song.toJson(),
+          'source': 'content://music/document/42',
+        })!,
+      ]);
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(handler.playbackState.value.errorMessage, isNull);
+      expect(handler.queue.value, hasLength(1));
+      expect(primary.plays, 0);
+      expect(opens, 1);
+      expect(alternates, isEmpty);
+      primary.resumeError = null;
+      await handler.play();
+      expect(primary.plays, 1);
+      expect(opens, 2);
+    });
+
+    Future<(MusicPlayerHandler, Completer<String?>)> pendingRecovery() async {
+      final pending = Completer<void>();
+      final release = Completer<String?>();
+      var opens = 0;
+      final handler = await runtime(
+        recover: (path, _, _) async {
+          if (path == song.source && ++opens == 2) {
+            pending.complete();
+            return release.future;
+          }
+          return null;
+        },
+      ).initialize();
+      await handler.setQueueAndPlay([song, _track]);
+      await handler.seek(const Duration(seconds: 56));
+      primary.states.addError(unsupported);
+      await pending.future.timeout(const Duration(seconds: 5));
+      return (handler, release);
+    }
+
+    test('Next supersedes a pending recovery before it can play', () async {
+      final (handler, release) = await pendingRecovery();
+      final next = handler.skipToNext();
+      release.complete(null);
+      await next;
+      expect(handler.mediaItem.value?.id, _track.id);
+      expect(primary.sources, [song.source, _track.source]);
+      expect(alternates, isEmpty);
+    });
+
+    test('Pause during recovery preserves the playhead until Play', () async {
+      final (handler, release) = await pendingRecovery();
+      final paused = handler.pause();
+      release.complete(null);
+      await paused;
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(primary.plays, 1);
+      expect(alternates, isEmpty);
+      primary.position = Duration.zero;
+      await handler.play();
+      expect(primary.position.inMilliseconds, closeTo(56000, 300));
+    });
+
+    test('a decoder failure during Play after a pause can recover', () async {
+      final handler = await runtime().initialize();
+      await handler.setQueueAndPlay([song]);
+      await handler.pause();
+      primary.resumeError = unsupported;
+      await handler.play();
+      await until(() => alternates.isNotEmpty && alternates.single.plays == 1);
+      expect(handler.playbackState.value.errorMessage, isNull);
+    });
+
+    test('a paused song recovers without becoming audible', () async {
+      final handler = await runtime().initialize();
+      await handler.setQueueAndPlay([song]);
+      await handler.seek(const Duration(seconds: 17));
+      await handler.pause();
+      primary.states.addError(unsupported);
+      await until(
+        () =>
+            alternates.isNotEmpty && alternates.single.position > Duration.zero,
+      );
+      expect(alternates.single.plays, 0);
+      expect(handler.playbackState.value.playing, isFalse);
+      await handler.play();
+      expect(alternates.single.plays, 1);
+    });
+
+    test('lost file permission does not switch engines', () async {
+      final handler = await runtime(media3: true).initialize();
+      await handler.setQueueAndPlay([song]);
+      alternates.single.states.addError(
+        const Media3PlaybackException(
+          'Access denied',
+          errorCode: 'ERROR_CODE_IO_NO_PERMISSION',
+        ),
+      );
+      await until(() => handler.playbackState.value.errorMessage != null);
+      expect(primary.sources, isEmpty);
+      expect(alternates, hasLength(1));
+    });
   });
 
   test(
@@ -1982,6 +2425,51 @@ void main() {
     expect(levels.last, -36.0);
   });
 
+  test(
+    'Android volume buttons use half-dB software steps on Direct USB',
+    () async {
+      const channel = MethodChannel('com.zarz.mornye/usb_pcm');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const dac = {
+        'token': 82,
+        'deviceId': 42,
+        'available': true,
+        'software': true,
+        'minDb': -96.0,
+        'maxDb': 0.0,
+        'stepDb': 0.5,
+      };
+      final levels = <double>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'volume');
+        final args = call.arguments as Map;
+        expect(args['token'], dac['token']);
+        expect(args['software'], isTrue);
+        levels.add(args['db'] as double);
+        return {...dac, 'currentDb': levels.last};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      addTearDown(() => usbHardwareVolume.value = null);
+      final handler = await _runtime(isAndroid: true).initialize();
+      usbHardwareVolume.value = UsbVolumeState({...dac, 'currentDb': -48.0});
+      RemoteAndroidPlaybackInfo info() =>
+          handler.androidPlaybackInfo.value as RemoteAndroidPlaybackInfo;
+      expect(info().maxVolume, 192);
+      expect(info().volume, 96);
+      await handler.androidAdjustRemoteVolume(AndroidVolumeDirection.raise);
+      expect(info().volume, 97);
+      await handler.androidAdjustRemoteVolume(AndroidVolumeDirection.lower);
+      await handler.androidSetRemoteVolume(193);
+      await handler.androidAdjustRemoteVolume(AndroidVolumeDirection.raise);
+      await handler.androidSetRemoteVolume(0);
+      await handler.androidAdjustRemoteVolume(AndroidVolumeDirection.lower);
+      expect(levels, [-47.5, -48, 0, -96]);
+      expect(info().volume, 0);
+      expect(usbHardwareVolume.value?.dbLabel(levels.last), '−∞ dB');
+    },
+  );
+
   test('a receiver without a volume level gets no remote volume', () async {
     const channel = MethodChannel('volume-cast-test');
     final messenger =
@@ -2207,6 +2695,117 @@ void main() {
     },
   );
 
+  group('automatic pre-amp', () {
+    const on = AppSettings(
+      playbackNormalization: true,
+      playbackNormalizationAutomatic: true,
+    );
+    LibraryGains library(double highest, {double album = 3}) => (
+      track: LibraryGain(songs: 9, highest: highest, typical: -8),
+      album: LibraryGain(songs: 9, highest: album, typical: -9),
+    );
+    PlayableMedia song(String id, {String? source, MediaKind? kind}) =>
+        PlayableMedia(
+          id: id,
+          source: source ?? '/$id.flac',
+          title: id,
+          artist: 'Artist',
+          kind: kind ?? MediaKind.song,
+        );
+    // The song named "plain" has no gain tags, every other one -6 dB.
+    Future<Map<String, dynamic>> read(
+      String path, {
+      String? displayName,
+    }) async => {
+      'format': 'flac',
+      'replaygain_track_gain': path.contains('plain') ? '' : '-6 dB',
+    };
+    Matcher level(double db) => closeTo(volumeOfGain(db), 1e-6);
+
+    test('turns every song down, tagged or not', () async {
+      final decks = <_Deck>[];
+      final preamp = AutomaticPreamp();
+      await preamp.save(library(6));
+      final runtime = _runtime(
+        settings: on.copyWith(playbackNormalizationBoost: true),
+        decks: decks,
+        readMetadata: read,
+        resolveNetworkSource: (_) async => 'http://127.0.0.1:1/stream/1',
+        automaticPreamp: preamp,
+      );
+      final player = await runtime.initialize();
+      Future<double> play(PlayableMedia media) async {
+        await player.setQueueAndPlay([media]);
+        return decks.first.volumes.last;
+      }
+
+      expect(await play(song('one')), level(-12));
+      expect(await play(song('plain')), level(-14));
+      expect(
+        await play(song('nas', source: 'network://nas/one.flac')),
+        level(-14),
+      );
+      // Speech is quieter than most songs.
+      expect(await play(song('plain', kind: MediaKind.episode)), level(-6));
+      runtime.configure(on.copyWith(playbackNormalizationMode: 'album'));
+      expect(await play(song('one')), level(-9));
+    });
+
+    test('keeps the level of the song that plays', () async {
+      final decks = <_Deck>[];
+      final preamp = AutomaticPreamp();
+      await preamp.save(library(6));
+      final player = await _runtime(
+        settings: on,
+        decks: decks,
+        readMetadata: read,
+        automaticPreamp: preamp,
+      ).initialize();
+      await player.setQueueAndPlay([song('one'), song('two')]);
+      expect(decks.first.volumes.last, level(-12));
+
+      await preamp.save(library(10));
+      player.reapplyNormalization();
+      await _settle();
+      expect(decks.first.volumes.last, level(-12));
+      await player.skipToNext();
+      expect(decks.first.volumes.last, level(-16));
+    });
+
+    test('reaches the playing song once the Library was read', () async {
+      final decks = <_Deck>[];
+      final preamp = AutomaticPreamp();
+      final runtime = _runtime(
+        settings: on.copyWith(
+          playbackNormalizationAutomatic: false,
+          playbackNormalizationPreamp: -2,
+        ),
+        decks: decks,
+        readMetadata: read,
+        automaticPreamp: preamp,
+      );
+      final player = await runtime.initialize();
+      await player.setQueueAndPlay([song('one')]);
+      expect(decks.first.volumes.last, level(-8));
+
+      runtime.configure(
+        runtime.settings.copyWith(playbackNormalizationAutomatic: true),
+      );
+      await _settle();
+      preamp.showReading(0, 9);
+      expect(decks.first.volumes.last, level(-8));
+      await preamp.save(library(6));
+      await _settle();
+      expect(decks.first.volumes.last, level(-12));
+
+      runtime.configure(
+        runtime.settings.copyWith(playbackNormalizationAutomatic: false),
+      );
+      await _settle();
+      expect(decks.first.volumes.last, level(-8));
+    });
+  });
+
   test(
     'an Android document that opens is not looked for as a moved download',
     () async {
@@ -2275,7 +2874,7 @@ void main() {
   );
 
   test(
-    'online lyrics leave direct SAF playback and its gapless repeat intact',
+    'saved lyrics leave direct SAF playback and its gapless repeat intact',
     () async {
       SharedPreferences.setMockInitialValues({});
       const source = 'content://music/document/playing.flac';
@@ -2314,14 +2913,15 @@ void main() {
       })!;
       await player.setQueueAndPlay([song, song, _track]);
       final metadata = PlayerMetadataController(
-        fetchOnlineLyrics: (_) async => lyrics,
         parseLyrics: (raw) async => LyricsParser.parse(raw),
       );
       addTearDown(metadata.dispose);
       await metadata.load(player.mediaItem.value);
-      await metadata.searchOnline();
+      await metadata.saveEditedLyrics(
+        lyrics,
+        edit: metadata.beginLyricsEdit()!,
+      );
       expect(metadata.rawLyrics, lyrics);
-      expect(metadata.onlineLyricsSaveFailed, isFalse);
       expect(player.playbackState.value.queueIndex, 0);
       expect(deck.state, PlaybackDeckState.playing);
       expect(edits, isEmpty);
@@ -2963,6 +3563,184 @@ void main() {
       expect(store.clears, 0);
     });
   }
+
+  group('Android network seek', () {
+    const stream = PlayableMedia(
+      id: 'remote',
+      source: 'network://fixture/subsonic/song/example.opus',
+      title: 'Stream',
+      artist: 'Artist',
+    );
+    const proxy = 'http://127.0.0.1:1234/raw.opus';
+    const target = Duration(seconds: 41);
+
+    for (final command in ['pause', 'next', 'stop']) {
+      test('$command interrupts an unacknowledged seek', () async {
+        final deck = _DelayedSeekDeck();
+        final nextDeck = _Deck();
+        var first = true;
+        final handler = await _runtime(
+          createDeck: (_) {
+            if (!first) return nextDeck;
+            first = false;
+            return deck;
+          },
+          isAndroid: true,
+          resolveNetworkSource: (_) async => proxy,
+        ).initialize();
+        await handler.setQueueAndPlay([stream, _track]);
+        expect(deck.state, PlaybackDeckState.playing);
+        final pending = handler.seek(target);
+        await deck.seekStarted.future;
+        final transport = switch (command) {
+          'pause' => handler.pause(),
+          'next' => handler.skipToNext(),
+          _ => handler.stop(),
+        };
+        try {
+          await Future.wait([
+            pending,
+            transport,
+          ]).timeout(const Duration(seconds: 1));
+          expect(deck.seekBarrier.isCompleted, isFalse);
+          if (command == 'pause') {
+            expect(deck.state, PlaybackDeckState.paused);
+            expect(handler.playbackState.value.playing, isFalse);
+          } else if (command == 'next') {
+            expect(handler.mediaItem.value?.id, _track.id);
+            expect(handler.playbackState.value.playing, isTrue);
+          } else {
+            expect(handler.mediaItem.value, isNull);
+          }
+        } finally {
+          deck.seekBarrier.complete();
+          await Future.wait([pending, transport]);
+          await _settle();
+        }
+        expect(deck.seekSources, ['stream $proxy']);
+        if (command == 'next') {
+          expect(nextDeck.sources, [_track.source]);
+          expect(nextDeck.position, Duration.zero);
+          expect(handler.playbackState.value.updatePosition, Duration.zero);
+        }
+      });
+    }
+
+    test('play while paused does not wait for an earlier seek', () async {
+      final deck = _DelayedSeekDeck();
+      final handler = await _runtime(
+        createDeck: (_) => deck,
+        isAndroid: true,
+        resolveNetworkSource: (_) async => proxy,
+      ).initialize();
+      await handler.setQueueAndPlay([stream]);
+      await handler.pause();
+      final pending = handler.seek(target);
+      await deck.seekStarted.future;
+      try {
+        await handler.play().timeout(const Duration(seconds: 1));
+        expect(deck.state, PlaybackDeckState.playing);
+      } finally {
+        deck.seekBarrier.complete();
+        await pending;
+      }
+    });
+
+    test(
+      'only the latest scrub is sent after a stalled network seek',
+      () async {
+        final deck = _DelayedSeekDeck();
+        final handler = await _runtime(
+          createDeck: (_) => deck,
+          isAndroid: true,
+          resolveNetworkSource: (_) async => proxy,
+        ).initialize();
+        await handler.setQueueAndPlay([stream]);
+        final first = handler.seek(target);
+        await deck.seekStarted.future;
+        const latest = Duration(seconds: 9);
+        try {
+          await Future.wait([
+            first,
+            handler.seek(const Duration(seconds: 33)),
+            handler.seek(latest),
+          ]).timeout(const Duration(seconds: 1));
+          expect(deck.requests, [target, latest]);
+          expect(deck.position, latest);
+        } finally {
+          deck.seekBarrier.completeError(TimeoutException('late'));
+          await _settle();
+        }
+        expect(handler.playbackState.value.updatePosition, latest);
+      },
+    );
+
+    for (final restoring in [false, true]) {
+      test(
+        'missing acknowledgement never commits a false position (restore: $restoring)',
+        () async {
+          final deck = _DelayedSeekDeck();
+          final handler = await _runtime(
+            createDeck: (_) => deck,
+            isAndroid: true,
+            resolveNetworkSource: (_) async => proxy,
+          ).initialize();
+          if (restoring) {
+            await handler.restoreSession(
+              items: [stream],
+              index: 0,
+              position: target,
+              shuffle: false,
+            );
+          } else {
+            await handler.setQueueAndPlay([stream]);
+          }
+          final time = VirtualTime();
+          try {
+            await time.run(
+              () => restoring ? handler.play() : handler.seek(target),
+            );
+            expect(time.now, lessThan(const Duration(seconds: 5)));
+            expect(deck.requests, [target]);
+            expect(deck.state, PlaybackDeckState.playing);
+            expect(handler.playbackState.value.updatePosition, Duration.zero);
+          } finally {
+            deck.seekBarrier.completeError(TimeoutException('late'));
+            await _settle();
+          }
+          await handler.pause();
+          expect(deck.state, PlaybackDeckState.paused);
+        },
+      );
+    }
+
+    test(
+      'an Opus stream chooses a range-capable player, then returns to the default',
+      () async {
+        final primary = _Deck();
+        final media3 = _Deck();
+        final handler = await _runtime(
+          isAndroid: true,
+          settings: const AppSettings(media3Engine: false, pauseOnMute: false),
+          createDeck: (_) => Media3EngineDeck(
+            audioplayers: primary,
+            createMedia3: () => media3,
+          ),
+          resolveNetworkSource: (_) async => proxy,
+        ).initialize();
+        await handler.setQueueAndPlay([stream, _track]);
+        await handler.seek(target);
+        expect(media3.sources, ['stream $proxy']);
+        expect(media3.position, target);
+        await handler.pause();
+        expect(media3.state, PlaybackDeckState.paused);
+        await handler.play();
+        await handler.skipToNext();
+        expect(primary.sources, [_track.source]);
+        expect(primary.state, PlaybackDeckState.playing);
+      },
+    );
+  });
 
   test('a pending seek cannot move the next song', () async {
     final deck = _DelayedSeekDeck();
@@ -3647,6 +4425,79 @@ void main() {
       artist: 'Artist',
     );
 
+    test('a capped queue plays the next song without another stream', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await SubsonicFixture.start();
+        addTearDown(server.close);
+        final storage = NetworkStorageService(
+          read: () async => null,
+          write: (_) async {},
+          ensureAccess: (_) async {},
+          mobileData: () async => false,
+        );
+        addTearDown(storage.dispose);
+        await storage.save(server.connection().copyWith(streamWifiKbps: 128));
+        final root = await Directory.systemTemp.createTemp('queue-prefetch-');
+        final cache = NetworkPlaybackCache(
+          storage: storage,
+          directory: () async => root,
+        );
+        addTearDown(() async {
+          cache.want([]);
+          await cache.flush();
+          await root.delete(recursive: true);
+        });
+        final deck = _AlbumDeck();
+        final handler = await _runtime(
+          createDeck: (_) => deck,
+          networkCache: cache,
+          resolveNetworkSource: (source) =>
+              storage.resolve(source, playback: true),
+          readNetworkMetadata: (_) async => {},
+        ).initialize();
+        final songs = [
+          for (final id in ['first', 'second', 'third', 'fourth'])
+            PlayableMedia(
+              id: id,
+              source: NetworkStorageService.source(
+                'fixture',
+                subsonicSongPath(id, 'flac'),
+              ),
+              title: id,
+              artist: 'Artist',
+              duration: const Duration(seconds: 60),
+            ),
+        ];
+        await handler.setQueueAndPlay(songs);
+        final http = HttpClient();
+        addTearDown(() => http.close(force: true));
+        final first = Uri.parse(
+          deck.sources.single.substring('stream '.length),
+        );
+        await (await (await http.getUrl(first)).close()).drain<void>();
+        deck.positions.add(const Duration(seconds: 3));
+        final audio = server.requests.where(
+          (uri) => uri.path.contains('stream') || uri.path.contains('download'),
+        );
+        await until(() => audio.length >= 3);
+        const wait = Duration(seconds: 3);
+        expect(await cache.ready(songs[2].source, wait), isTrue);
+        expect(await cache.ready(songs.first.source, wait), isFalse);
+        await handler.skipToNext();
+        expect(cache.owns(deck.sources.last), isTrue);
+        expect(handler.mediaItem.value?.id, 'second');
+        expect(audio.map((uri) => uri.queryParameters['id']), [
+          'first',
+          'second',
+          'third',
+        ]);
+        for (final request in audio) {
+          expect(request.path, endsWith('/stream.view'));
+          expect(request.queryParameters['maxBitRate'], '128');
+        }
+      }, _LoopbackHttp());
+    });
+
     test(
       'a NAS stream that fails after opening advances to the local song',
       () async {
@@ -4071,6 +4922,434 @@ void main() {
     });
   }
 
+  group('Link stream seek', () {
+    const phone = PlayableMedia(
+      id: 'phone-song',
+      source: 'network://example-phone/one.flac',
+      title: 'Phone song',
+      artist: 'Artist',
+      duration: Duration(seconds: 60),
+    );
+    const url = 'http://127.0.0.1:1/one.flac';
+    const target = Duration(seconds: 34);
+    late _PhoneDeck deck;
+    late MusicPlayerHandler handler;
+    late MusicPlayerController controller;
+    late Completer<void> arrived;
+
+    setUp(() async {
+      deck = _PhoneDeck();
+      arrived = Completer<void>();
+      var created = 0;
+      final runtime = _runtime(
+        isMacOS: false,
+        createDeck: (_) => created++ == 0 ? deck : _Deck(),
+        resolveNetworkSource: (_) async => url,
+      );
+      runtime.streamWhileArriving(
+        '/received/one.flac',
+        url: url,
+        done: arrived.future,
+      );
+      controller = MusicPlayerController(runtime: runtime);
+      handler = await runtime.initialize();
+      await handler.setQueueAndPlay([phone]);
+      expect(deck.sources, ['arriving $url']);
+    });
+
+    tearDown(() => arrived.complete());
+
+    Future<void> report(Duration position) async {
+      deck.position = position;
+      deck.positionEvents.add(position);
+      await _settle();
+    }
+
+    test('the lyric clock waits for progress, not a seek echo', () async {
+      await handler.seek(target);
+      await report(target);
+      await report(Duration.zero);
+      await report(target);
+      final waiting = handler.playbackState.value;
+      expect(waiting.playing, isTrue);
+      expect(waiting.processingState, AudioProcessingState.buffering);
+      expect(waiting.position, target);
+      expect(deck.wanted!(), isTrue);
+
+      const actual = Duration(seconds: 34, milliseconds: 90);
+      await report(actual);
+      final playing = handler.playbackState.value;
+      expect(playing.processingState, AudioProcessingState.ready);
+      expect(playing.updatePosition, actual);
+    });
+
+    test('a pending decoder seek ignores ticks until it returns', () async {
+      final started = Completer<void>();
+      final finish = Completer<void>();
+      deck.beforeSeek = () {
+        started.complete();
+        return finish.future;
+      };
+      final seek = handler.seek(target);
+      await started.future;
+      await report(const Duration(seconds: 35));
+      await report(const Duration(seconds: 36));
+      expect(handler.playbackState.value.position, target);
+      finish.complete();
+      await seek;
+      await report(const Duration(seconds: 33));
+      await report(const Duration(milliseconds: 33200));
+      expect(
+        handler.playbackState.value.processingState,
+        AudioProcessingState.ready,
+      );
+      expect(
+        handler.playbackState.value.updatePosition,
+        const Duration(milliseconds: 33200),
+      );
+    });
+
+    test('a refused seek returns to the previous position', () async {
+      await report(const Duration(seconds: 8));
+      deck.beforeSeek = () async => throw StateError('Cannot seek');
+      await expectLater(handler.seek(target), throwsStateError);
+      final state = handler.playbackState.value;
+      expect(state.processingState, AudioProcessingState.ready);
+      expect(state.position.inSeconds, 8);
+    });
+
+    test(
+      'a millisecond-rounded echo after a stale tick is still waiting',
+      () async {
+        final precise = target + const Duration(microseconds: 350);
+        await report(const Duration(seconds: 33));
+        await handler.seek(precise);
+        await report(const Duration(milliseconds: 33200));
+        await report(target);
+        expect(handler.playbackState.value.position, precise);
+        expect(
+          handler.playbackState.value.processingState,
+          AudioProcessingState.buffering,
+        );
+        await report(const Duration(milliseconds: 34073));
+        expect(
+          handler.playbackState.value.processingState,
+          AudioProcessingState.ready,
+        );
+      },
+    );
+
+    test('a short rewind ignores a cached pre-seek position', () async {
+      const old = Duration(milliseconds: 34500);
+      await report(old);
+      await handler.seek(target);
+      await report(old);
+      await report(old);
+      expect(handler.playbackState.value.position, target);
+      await report(const Duration(milliseconds: 34100));
+      expect(
+        handler.playbackState.value.processingState,
+        AudioProcessingState.ready,
+      );
+    });
+
+    test(
+      'a rewind replaces a pending seek and ignores its late tick',
+      () async {
+        const rewind = Duration(seconds: 4);
+        await handler.seek(target);
+        await handler.seek(rewind);
+        await report(target);
+        await report(rewind);
+        expect(handler.playbackState.value.position, rewind);
+        await report(const Duration(milliseconds: 4200));
+        expect(
+          handler.playbackState.value.processingState,
+          AudioProcessingState.ready,
+        );
+        expect(
+          handler.playbackState.value.updatePosition,
+          const Duration(milliseconds: 4200),
+        );
+      },
+    );
+
+    test(
+      'pause, resume and switching to a local file keep their clocks',
+      () async {
+        await handler.seek(target);
+        await controller.togglePlayPause(true);
+        expect(handler.playbackState.value.playing, isFalse);
+        expect(handler.playbackState.value.position, target);
+        await controller.togglePlayPause(false);
+        expect(
+          handler.playbackState.value.processingState,
+          AudioProcessingState.buffering,
+        );
+        await handler.setQueueAndPlay([_track]);
+        await handler.seek(const Duration(seconds: 9));
+        final local = handler.playbackState.value;
+        expect(local.processingState, AudioProcessingState.ready);
+        expect(local.updatePosition, const Duration(seconds: 9));
+      },
+    );
+  });
+
+  test('Link stream seek also waits after a native gapless handoff', () async {
+    const url = 'http://127.0.0.1:1/next.flac';
+    const phone = PlayableMedia(
+      id: 'phone-song',
+      source: '/received/next.flac',
+      title: 'From a phone',
+      artist: 'Artist',
+      duration: Duration(seconds: 60),
+    );
+    final transfer = Completer<void>();
+    addTearDown(() => transfer.complete());
+    final deck = _QueuedDeck();
+    final runtime = _runtime(
+      settings: const AppSettings(autoMix: false, gaplessPlayback: true),
+      createDeck: (_) => deck,
+      isMacOS: false,
+    );
+    runtime.streamWhileArriving(phone.source, url: url, done: transfer.future);
+    final handler = await runtime.initialize();
+    await handler.setQueueAndPlay([_track, phone]);
+    deck.positionEvents.add(const Duration(seconds: 45));
+    await until(() => deck.nextSource == url);
+    deck.advance();
+    await until(() => handler.mediaItem.value?.id == phone.id);
+    const target = Duration(seconds: 36);
+    await handler.seek(target);
+    deck.positionEvents.add(target);
+    await _settle();
+    expect(
+      handler.playbackState.value.processingState,
+      AudioProcessingState.buffering,
+    );
+    deck.positionEvents.add(const Duration(milliseconds: 36100));
+    await until(
+      () =>
+          handler.playbackState.value.processingState ==
+          AudioProcessingState.ready,
+    );
+    expect(handler.playbackState.value.updatePosition.inMilliseconds, 36100);
+  });
+
+  group('Link precise seek on macOS', () {
+    const url = 'http://127.0.0.1:1/song.flac';
+    const path = '/received/song.flac';
+    const phone = PlayableMedia(
+      id: 'phone-song',
+      source: 'network://example-phone/song.flac',
+      title: 'Phone song',
+      artist: 'Artist',
+    );
+    const target = Duration(seconds: 47);
+    late _IndexingDeck deck;
+    late MusicPlayerHandler handler;
+    late Completer<void> transfer;
+
+    setUp(() async {
+      deck = _IndexingDeck();
+      transfer = Completer<void>();
+      final runtime = _runtime(
+        createDeck: (_) => ExclusiveOutputDeck(
+          shared: deck,
+          createExclusive: () => _Deck(),
+          exclusiveAvailable: () => false,
+        ),
+        isMacOS: true,
+        resolveNetworkSource: (_) async => url,
+      );
+      runtime.streamWhileArriving(path, url: url, done: transfer.future);
+      handler = await runtime.initialize();
+      await handler.setQueueAndPlay([phone]);
+      expect(deck.sources, ['arriving $url']);
+    });
+
+    tearDown(() {
+      if (!transfer.isCompleted) transfer.complete();
+    });
+
+    test(
+      'opens the indexed file only once, at the latest requested time',
+      () async {
+        await handler.seek(const Duration(seconds: 20));
+        await handler.seek(target);
+        expect(deck.state, PlaybackDeckState.paused);
+        expect(deck.position, Duration.zero);
+        expect(handler.playbackState.value.position, target);
+        expect(
+          handler.playbackState.value.processingState,
+          AudioProcessingState.buffering,
+        );
+        transfer.complete();
+        await until(
+          () =>
+              deck.position == target &&
+              deck.state == PlaybackDeckState.playing,
+        );
+        expect(deck.sources, ['arriving $url', path]);
+        deck.positions.add(const Duration(milliseconds: 47200));
+        await _settle();
+        expect(
+          handler.playbackState.value.processingState,
+          AudioProcessingState.ready,
+        );
+        await handler.seek(const Duration(seconds: 12));
+        expect(deck.position, const Duration(seconds: 12));
+        expect(deck.sources, hasLength(2));
+      },
+    );
+
+    test(
+      'a pause during transfer survives the change to local playback',
+      () async {
+        await handler.seek(target);
+        await handler.pause();
+        expect(handler.playbackState.value.playing, isFalse);
+        transfer.complete();
+        await until(() => deck.position == target);
+        expect(deck.sources.last, path);
+        expect(deck.state, isNot(PlaybackDeckState.playing));
+        expect(handler.playbackState.value.playing, isFalse);
+        await handler.play();
+        expect(deck.state, PlaybackDeckState.playing);
+        expect(deck.sources, hasLength(2));
+      },
+    );
+
+    test(
+      'a transfer that ended before the first seek still uses its local file',
+      () async {
+        transfer.complete();
+        await _settle();
+        expect(deck.sources, ['arriving $url']);
+        await handler.seek(target);
+        await _settle();
+        expect(deck.sources.last, path);
+        expect(deck.position, target);
+      },
+    );
+
+    test('a late file cannot take over the next song', () async {
+      await handler.seek(target);
+      await handler.setQueueAndPlay([_track]);
+      transfer.complete();
+      await _settle();
+      expect(deck.sources, ['arriving $url', _track.source]);
+      expect(handler.mediaItem.value?.id, _track.id);
+    });
+
+    test('a pause while indexing prevents a burst of the new audio', () async {
+      final indexing = deck.indexing = Completer<void>();
+      await handler.seek(target);
+      transfer.complete();
+      await until(() => deck.sources.last == path);
+      final paused = handler.pause();
+      await _settle();
+      indexing.complete();
+      await paused;
+      expect(deck.played, ['arriving $url']);
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(handler.playbackState.value.position, target);
+    });
+
+    test(
+      'a broken transfer releases buffering and accepts a new song',
+      () async {
+        await handler.seek(target);
+        transfer.completeError(const LinkUploadBrokeOff('unavailable'));
+        await until(
+          () =>
+              handler.playbackState.value.processingState !=
+              AudioProcessingState.buffering,
+        );
+        expect(handler.playbackState.value.playing, isFalse);
+        expect(deck.sources, ['arriving $url']);
+        await handler.setQueueAndPlay([_track]);
+        expect(deck.sources.last, _track.source);
+        expect(handler.playbackState.value.playing, isTrue);
+        expect(
+          handler.playbackState.value.processingState,
+          AudioProcessingState.ready,
+        );
+      },
+    );
+  });
+
+  test(
+    'Link stream seek waits on a real HTTP range from an arriving file',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('link_seek_');
+      addTearDown(() => dir.delete(recursive: true));
+      const name = '0123456789abcdef0123456789abcdef.flac';
+      final part = File('${dir.path}/.$name.1a2b3c.part');
+      await part.writeAsBytes(List.filled(400, 0));
+      final engine = FakeMpvEngine();
+      final deck = MediaKitPlaybackDeck(playerId: 'phone', engine: engine);
+      late final LinkArrival arrival;
+      final runtime = _runtime(
+        createDeck: (_) => deck,
+        isMacOS: false,
+        resolveNetworkSource: (_) async => arrival.url,
+      );
+      final files = LinkArrivingFiles(
+        register: runtime.streamWhileArriving,
+        poll: const Duration(milliseconds: 5),
+      );
+      addTearDown(files.close);
+      arrival = (await files.expect(dir.path, name, 1000))!;
+      final handler = await runtime.initialize();
+      await handler.setQueueAndPlay([
+        const PlayableMedia(
+          id: 'phone-song',
+          source: 'network://example-phone/$name',
+          title: 'Phone song',
+          artist: 'Artist',
+          duration: Duration(seconds: 90),
+        ),
+      ]);
+      expect(engine.calls, contains(equals(['open', arrival.url])));
+
+      const target = Duration(seconds: 54);
+      await handler.seek(target);
+      final http = HttpOverrides.runWithHttpOverrides(
+        HttpClient.new,
+        _LoopbackHttp(),
+      );
+      addTearDown(() => http.close(force: true));
+      final request = await http.getUrl(Uri.parse(arrival.url));
+      request.headers.set(HttpHeaders.rangeHeader, 'bytes=900-');
+      final pending = request.close();
+      // Wait for two real position polls after the engine echoed the target.
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(handler.playbackState.value.position, target);
+      expect(
+        handler.playbackState.value.processingState,
+        AudioProcessingState.buffering,
+      );
+      await part.writeAsBytes(List.filled(600, 1), mode: FileMode.append);
+      await part.rename(arrival.path);
+      final response = await pending;
+      expect(response.statusCode, HttpStatus.partialContent);
+      expect(
+        await response.expand((chunk) => chunk).toList(),
+        List.filled(100, 1),
+      );
+      await arrival.done;
+      expect(handler.playbackState.value.position, target);
+      engine.position = const Duration(milliseconds: 54100);
+      await until(
+        () =>
+            handler.playbackState.value.processingState ==
+            AudioProcessingState.ready,
+      );
+      expect(handler.playbackState.value.updatePosition, engine.position);
+    },
+  );
+
   test('a file still arriving plays from its stream until whole', () async {
     final decks = <_Deck>[];
     final runtime = _runtime(decks: decks);
@@ -4427,6 +5706,214 @@ void main() {
     });
   });
 
+  group('Android background playback', () {
+    const cut = Duration(seconds: 12);
+    late VirtualTime time;
+    late _BackgroundDeck deck;
+    late _Session session;
+    late MusicPlayerHandler handler;
+    Future<bool> Function()? callCheck;
+
+    setUp(() async {
+      time = VirtualTime();
+      final clock = autoMixStopwatch;
+      autoMixStopwatch = time.stopwatch;
+      addTearDown(() => autoMixStopwatch = clock);
+      deck = _BackgroundDeck();
+      session = _Session();
+      callCheck = null;
+      handler = await _runtime(
+        isAndroid: true,
+        session: session,
+        createDeck: (_) => deck,
+        callActive: () => callCheck?.call() ?? Future.value(false),
+        resolveNetworkSource: (_) async => 'http://127.0.0.1:1/track.flac',
+        readNetworkMetadata: (_) async => {},
+      ).initialize();
+      await handler.setQueueAndPlay([_track]);
+      await _settle();
+      session.activations.clear();
+    });
+
+    Future<void> tick(Duration position, {int count = 1}) async {
+      for (var i = 0; i < count; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        deck.position = position;
+        deck.positions.add(position);
+        await _settle();
+      }
+    }
+
+    test('a frozen local track recovers in place with the screen off', () {
+      return time.run(() async {
+        final states = <bool>[];
+        final sub = handler.playbackState.listen((s) => states.add(s.playing));
+        addTearDown(sub.cancel);
+        handler.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        handler.didChangeAppLifecycleState(AppLifecycleState.hidden);
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        await tick(cut, count: 6);
+        expect(deck.plays, 2);
+        expect(deck.position, cut);
+        expect(deck.sources, [_track.source]);
+        expect(session.activations, isEmpty);
+        expect(states, everyElement(isTrue));
+        await tick(const Duration(seconds: 13));
+        expect(handler.playbackState.value.updatePosition.inSeconds, 13);
+      });
+    });
+
+    test('a quick notification switch still checks a frozen player', () {
+      return time.run(() async {
+        handler.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        handler.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await tick(cut, count: 6);
+        expect(deck.plays, 2);
+      });
+    });
+
+    test('monitoring ends after a normal return to the foreground', () {
+      return time.run(() async {
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        handler.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        for (var second = 0; second < 10; second++) {
+          await tick(Duration(seconds: second));
+        }
+        await tick(cut, count: 6);
+        expect(deck.plays, 1);
+      });
+    });
+
+    test(
+      'progress, foreground playback and a backward seek are left alone',
+      () {
+        return time.run(() async {
+          await tick(cut, count: 7);
+          handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+          for (var second = 13; second < 22; second++) {
+            await tick(Duration(seconds: second));
+          }
+          await tick(const Duration(seconds: 21), count: 2);
+          await handler.seek(cut);
+          await tick(cut, count: 2);
+          await tick(const Duration(seconds: 13));
+          expect(deck.plays, 1);
+          expect(handler.playbackState.value.playing, isTrue);
+        });
+      },
+    );
+
+    test('a manual pause wins even while recovery is pausing the deck', () {
+      return time.run(() async {
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        final release = Completer<void>();
+        deck.duringPause = () => release.future;
+        await tick(cut, count: 6);
+        expect(deck.state, PlaybackDeckState.paused);
+        final pause = handler.pause();
+        release.complete();
+        await pause;
+        expect(deck.plays, 1);
+        expect(handler.playbackState.value.playing, isFalse);
+      });
+    });
+
+    test('a genuine loss of audio focus stays paused', () {
+      return time.run(() async {
+        handler.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        await tick(cut, count: 3);
+        session.interruptions.add(
+          AudioInterruptionEvent(true, AudioInterruptionType.pause),
+        );
+        await tick(cut, count: 7);
+        expect(deck.plays, 1);
+        expect(handler.playbackState.value.playing, isFalse);
+      });
+    });
+
+    test('an unplug during a pending check cancels recovery', () {
+      return time.run(() async {
+        final check = Completer<bool>();
+        callCheck = () => check.future;
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        await tick(cut, count: 6);
+        session.noisy.add(null);
+        await _settle();
+        check.complete(false);
+        await _settle();
+        expect(deck.plays, 1);
+        expect(handler.playbackState.value.playing, isFalse);
+      });
+    });
+
+    test('the engine can move before its next position event', () {
+      return time.run(() async {
+        final check = Completer<bool>();
+        callCheck = () => check.future;
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        await tick(cut, count: 6);
+        deck.position = const Duration(seconds: 13);
+        check.complete(false);
+        await _settle();
+        expect(deck.plays, 1);
+        expect(handler.playbackState.value.playing, isTrue);
+      });
+    });
+
+    test('a call without a focus event never gets an automatic restart', () {
+      return time.run(() async {
+        callCheck = () async => true;
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        await tick(cut, count: 7);
+        expect(deck.plays, 1);
+        expect(handler.playbackState.value.playing, isFalse);
+        expect(handler.playbackState.value.position, cut);
+      });
+    });
+
+    test('a buffering network song never gets a forced restart', () {
+      return time.run(() async {
+        await handler.setQueueAndPlay([
+          const PlayableMedia(
+            id: 'remote',
+            source: 'network://example/track.flac',
+            title: 'Remote',
+            artist: 'Artist',
+          ),
+        ]);
+        expect(deck.sources.last, 'stream http://127.0.0.1:1/track.flac');
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        await tick(cut, count: 15);
+        expect(deck.plays, 2);
+        expect(handler.playbackState.value.playing, isTrue);
+      });
+    });
+
+    test('direct output and the end of a track never trigger a restart', () {
+      return time.run(() async {
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        deck.isDirect = true;
+        await tick(cut, count: 8);
+        deck.isDirect = false;
+        await tick(const Duration(milliseconds: 59990), count: 8);
+        expect(deck.plays, 1);
+      });
+    });
+
+    test('a persistent stall cannot loop or leave the clock running', () {
+      return time.run(() async {
+        handler.didChangeAppLifecycleState(AppLifecycleState.paused);
+        await tick(cut, count: 6);
+        const drained = Duration(milliseconds: 12010);
+        await tick(drained, count: 17);
+        expect(deck.plays, 2);
+        expect(handler.playbackState.value.playing, isFalse);
+        expect(handler.playbackState.value.position, drained);
+        expect(deck.sources, [_track.source]);
+      });
+    });
+  });
+
   test('Android claims media buttons only after gaining focus', () async {
     final session = _Session()..focusGranted = false;
     final claims = <List<bool>>[];
@@ -4567,6 +6054,54 @@ void main() {
       messenger.setMockMethodCallHandler(usb, null);
       directUsbHandover.reset();
     });
+
+    test(
+      'a mixer fallback cannot bypass the software volume of a DAC',
+      () async {
+        addTearDown(() => usbAudioStatus.value = const UsbAudioStatus());
+        messenger.setMockMethodCallHandler(usb, (call) async {
+          calls.add(call.method);
+          if (call.method == 'volumeProfile') {
+            return {'deviceId': 13, 'access': false, 'software': true};
+          }
+          return null;
+        });
+        final deck = _Deck();
+        final handler = await _runtime(
+          settings: settings.copyWith(usbAllowFixedVolume: true),
+          isAndroid: true,
+          createDeck: (_) => deck,
+        ).initialize();
+        final folder = await Directory.systemTemp.createTemp('usb-fallback-');
+        addTearDown(() => folder.delete(recursive: true));
+        final local = await File('${folder.path}/track.flac').writeAsBytes([4]);
+        for (final item in [
+          PlayableMedia(
+            id: 'file',
+            source: local.path,
+            title: 'Song',
+            artist: 'Artist',
+          ),
+          const PlayableMedia(
+            id: 'station',
+            source: 'https://example.invalid/live',
+            title: 'Station',
+            artist: 'Radio',
+            kind: MediaKind.radio,
+          ),
+        ]) {
+          calls.clear();
+          await handler.setQueueAndPlay([item]);
+          expect(calls.where((call) => call == 'volumeProfile'), hasLength(1));
+          expect(usbAudioStatus.value.reason, 'software_volume_failed');
+          expect(deck.state, isNot(PlaybackDeckState.playing));
+          expect(
+            handler.playbackState.value.errorMessage,
+            contains('software_volume_failed'),
+          );
+        }
+      },
+    );
 
     for (final paused in [false, true]) {
       test('clearing a ${paused ? 'paused' : 'playing'} task waits for '
@@ -4927,6 +6462,29 @@ void main() {
         expect(decks.expand((deck) => deck.sources), hasLength(loads + 1));
         expect(decks.last.position, const Duration(seconds: 23));
         expect(decks.last.state, PlaybackDeckState.playing);
+      });
+    });
+
+    test('rewinding after audio focus returns does not reload the song', () {
+      return VirtualTime().run(() async {
+        final session = _Session();
+        final (handler, decks) = await playing(session, () async => false);
+        final deck = decks.single;
+        deck.position = const Duration(seconds: 23);
+        handler.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        session.interruptions.add(
+          AudioInterruptionEvent(true, AudioInterruptionType.pause),
+        );
+        await _settle();
+        session.interruptions.add(
+          AudioInterruptionEvent(false, AudioInterruptionType.pause),
+        );
+        await _settle();
+        await handler.seek(const Duration(seconds: 3));
+        deck.position = const Duration(seconds: 4);
+        await Future<void>.delayed(const Duration(seconds: 3));
+        expect(deck.sources, [_track.source]);
+        expect(deck.state, PlaybackDeckState.playing);
       });
     });
 
@@ -7113,6 +8671,10 @@ void main() {
         await shown(handler, (item) => item.artUri != null);
         await _settle();
         expect(recorder.latestTrack?.artwork, cover);
+        expect(
+          recorder.latestTrack?.displayedArtwork?.toFilePath(),
+          covers.indexedFile(cover),
+        );
 
         for (final artwork in [
           Uri.parse('http://127.0.0.1:41234/2f6d1c'),

@@ -37,9 +37,11 @@ mod native_music_haptics;
 mod native_playlist_write;
 mod native_playlists;
 mod native_recognition;
+mod native_word_timing;
 mod network_tags;
 mod progress;
 mod repository;
+mod song_parts;
 mod tags;
 #[cfg(feature = "uniffi")]
 mod usb_audio;
@@ -60,6 +62,7 @@ pub use lyrics::LyricsRequest;
 pub use manager::{ExtensionManager, ExtensionManagerError};
 pub use progress::{DownloadProgressSubscription, DownloadState};
 pub use repository::ExtensionRepository;
+pub use song_parts::{SongParts, SongPartsError};
 pub use tags::read_file_metadata;
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]

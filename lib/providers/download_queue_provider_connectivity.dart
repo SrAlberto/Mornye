@@ -17,7 +17,7 @@ extension _DownloadQueueConnectivity on DownloadQueueNotifier {
     _networkPausedByWifiOnly = false;
     // Keep listening while network-failed items remain so the reconnect
     // retry prompt can still fire when the queue is otherwise idle.
-    if (_hasNetworkFailedItems) return;
+    if (ref.mounted && _hasNetworkFailedItems) return;
     _connectivitySub?.cancel();
     _connectivitySub = null;
   }
@@ -71,26 +71,8 @@ extension _DownloadQueueConnectivity on DownloadQueueNotifier {
     }
   }
 
-  /// Closes idle backend HTTP connections when the connectivity set changes
-  /// (e.g. WiFi <-> cellular). Stale sockets bound to the old interface would
-  /// otherwise be reused, stalling the first request after a network switch.
-  /// Applies to every download network mode. Fire-and-forget with a light
-  /// debounce so network flapping does not spam the bridge.
-  void _maybeCleanupOnNetworkChange(List<ConnectivityResult> results) {
-    if (!_connectivityPolicy.shouldCleanup(results, DateTime.now())) {
-      return;
-    }
-
-    _log.i('Network changed, closing idle backend connections');
-    unawaited(
-      PlatformBridge.cleanupConnections().catchError((Object e) {
-        _log.w('Failed to clean up connections after network change: $e');
-      }),
-    );
-  }
-
   void _handleConnectivityResults(List<ConnectivityResult> results) {
-    _maybeCleanupOnNetworkChange(results);
+    BackendNetworkWatch.instance.note(results);
     _maybeOfferRetryAfterReconnect(results);
 
     final settings = ref.read(settingsProvider);

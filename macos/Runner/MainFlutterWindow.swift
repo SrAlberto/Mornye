@@ -38,6 +38,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var tray: TrayMenu?
   private var hideOnClose = false
   private(set) var hiddenInMenuBar = false
+  private var hideAfterFullScreen = false
   private var hotKeys: [UInt32: EventHotKeyRef] = [:]
   private var hotKeyHandler: EventHandlerRef?
 
@@ -52,13 +53,24 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     saveWindowFrame()
     guard hideOnClose, tray != nil, attachedSheet == nil else { return true }
     stopWindowResize()
+    if styleMask.contains(.fullScreen) {
+      // A window hidden in full screen leaves its empty Space behind.
+      hideAfterFullScreen = true
+      toggleFullScreen(nil)
+    } else {
+      hideInMenuBar()
+    }
+    return false
+  }
+
+  private func hideInMenuBar() {
     hiddenInMenuBar = true
     orderOut(nil)
-    return false
   }
 
   func restoreFromMenuBar() {
     hiddenInMenuBar = false
+    hideAfterFullScreen = false
     if isMiniaturized { deminiaturize(nil) }
     makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
@@ -287,6 +299,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   override func awakeFromNib() {
+    SongPartsLibrary.register()
     let flutterViewController = MornyeFlutterViewController()
     self.contentViewController = flutterViewController
     self.setContentSize(NSSize(width: 1280, height: 800))
@@ -369,6 +382,10 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
             self.setFrame(self.constrainFrameRect(restore, to: self.screen), display: true)
           }
           self.fullScreenRestoreFrame = nil
+          if self.hideAfterFullScreen {
+            self.hideAfterFullScreen = false
+            self.hideInMenuBar()
+          }
         }
         self.notifyWindowMode()
       }
@@ -383,6 +400,16 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     ) { [weak self] _ in
       self?.saveWindowFrame()
       self?.closeMiniPlayer(animate: false)
+    }
+
+    // The page can pause the song first (lib/services/desktop_sleep.dart).
+    // Sleep is announced on the workspace's own center only.
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.willSleepNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.windowChannel?.invokeMethod("systemSleep", arguments: nil)
     }
   }
 

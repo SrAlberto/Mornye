@@ -420,6 +420,7 @@ class _SongPageState extends ConsumerState<_SongPage>
 
   void _openAlbum() => navigateToAlbum(
     context,
+    askFirst: true,
     albumName: _song.albumName,
     artistName: _song.albumArtist ?? _song.artistName,
     coverUrl: _song._coverUrl,
@@ -1122,21 +1123,15 @@ class _SongPageState extends ConsumerState<_SongPage>
   }
 
   /// Plays the song from [line] on.
-  Future<void> _playFrom(LyricLine line) async {
+  Future<void> _playFrom(LyricLine line) {
     final song = _song;
     final path = song.rawFilePath;
-    final row = (id: song._itemId, path: path);
-    final before = ref.read(mediaItemPlaybackUiProvider(row));
-    if (!before.isCurrent) await song._openFile(context, path);
-    if (!mounted) return;
-    final now = songLyricsOffsetKeyOf(ref.read(currentMediaItemProvider).value);
-    final offset = ref.read(lyricsOffsetMsForSongProvider(now));
-    final at = line.time + Duration(milliseconds: offset);
-    final player = ref.read(musicPlayerControllerProvider);
-    await player.seek(at < Duration.zero ? Duration.zero : at);
-    if (before.isCurrent && !before.isPlaying) {
-      await player.togglePlayPause(false);
-    }
+    return playSongFrom(
+      ref,
+      (id: song._itemId, path: path),
+      open: () => song._openFile(context, path),
+      at: line.time,
+    );
   }
 
   ValueChanged<LyricLine>? _onLine(bool showsPlayer) =>

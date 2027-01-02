@@ -30,6 +30,38 @@ import java.text.NumberFormat
 import kotlin.math.min
 import org.json.JSONObject
 
+/**
+ * The preview starts opaque. Fade only the surfaces the launcher would
+ * paint translucent. Keep the words, controls and artwork in place.
+ */
+internal class WidgetPreviewFade(widget: View, layout: Int, coversCard: Boolean) {
+    private val surface: ImageView?
+    private val rim: ImageView? = widget.findViewById(R.id.player_widget_rim)
+    private val fill: ImageView? = widget.findViewById(R.id.player_widget_pour)
+    private val tiny = layout == R.layout.widget_player_tiny
+
+    init {
+        val card = widget.findViewById<ImageView>(R.id.player_widget_background)
+        val picture = widget.findViewById<ImageView>(R.id.player_widget_cover)
+        surface = when {
+            coversCard -> null
+            // The idle gradient replaces the card. A full cover hides it.
+            layout == R.layout.widget_mornye && card.imageAlpha == 0 -> picture
+            layout == R.layout.widget_mornye && picture.visibility == View.VISIBLE -> null
+            else -> card
+        }
+    }
+
+    fun set(percent: Int) {
+        val alpha = playerWidgetBackgroundAlpha(percent)
+        surface?.imageAlpha = alpha
+        fill?.imageAlpha = alpha
+        val edge = if (surface == null || tiny) 0 else playerWidgetRimAlpha(percent)
+        rim?.imageAlpha = edge
+        rim?.visibility = if (edge > 0) View.VISIBLE else View.GONE
+    }
+}
+
 /** Bottom sheet that styles one player or downloads widget, previewing the real widget live. */
 class PlayerWidgetConfigurationActivity : Activity() {
     companion object {
@@ -77,10 +109,13 @@ class PlayerWidgetConfigurationActivity : Activity() {
     private var transparency = 0
     private var look = PLAYER_WIDGET_COVERS
     private var shape = ""
+    private var mornye = false
     private var cover: Bitmap? = null
     private lateinit var state: JSONObject
     private lateinit var sheet: View
     private lateinit var preview: FrameLayout
+    private lateinit var fade: WidgetPreviewFade
+    private val percent by lazy { NumberFormat.getPercentInstance() }
     private val tiles = mutableListOf<Pair<String, LinearLayout>>()
     private val segments = mutableListOf<Pair<String, TextView>>()
     private val shapes = mutableListOf<Pair<String, LinearLayout>>()
@@ -99,8 +134,9 @@ class PlayerWidgetConfigurationActivity : Activity() {
         }
         state = PlayerWidgetProvider.state(this)
         cover = PlayerWidgetProvider.cover(this, state)
+        mornye = OutsideLook.read(this).mornye
         if (downloads) {
-            val style = DownloadWidgetStyle.read(DownloadQueueWidgetProvider.preferences(this), widgetId)
+            val style = DownloadWidgetStyle.read(DownloadQueueWidgetProvider.preferences(this), widgetId, mornye)
             theme = style.theme
             transparency = style.transparency
             shape = style.shape
@@ -142,7 +178,7 @@ class PlayerWidgetConfigurationActivity : Activity() {
         val themes = findViewById<LinearLayout>(R.id.config_themes)
         val colors = if (downloads) {
             listOf(
-                "system" to R.string.download_widget_colors_system,
+                "system" to if (mornye) R.string.download_widget_colors_plain else R.string.download_widget_colors_system,
                 "artwork" to R.string.player_widget_artwork,
                 "dark" to R.string.player_widget_dark,
             )
@@ -163,7 +199,8 @@ class PlayerWidgetConfigurationActivity : Activity() {
 
         val looks = findViewById<LinearLayout>(R.id.config_looks)
         listOf(
-            PLAYER_WIDGET_COVERS to R.string.player_widget_layout_covers,
+            PLAYER_WIDGET_COVERS to
+                if (mornye) R.string.player_widget_layout_mornye else R.string.player_widget_layout_covers,
             PLAYER_WIDGET_DETAILED to R.string.player_widget_layout_detailed,
             PLAYER_WIDGET_CLASSIC to R.string.player_widget_layout_classic,
         ).forEachIndexed { index, (key, label) ->
@@ -213,7 +250,7 @@ class PlayerWidgetConfigurationActivity : Activity() {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (transparency == progress * 5) return
                 transparency = progress * 5
-                refresh()
+                showTransparency()
             }
             override fun onStartTrackingTouch(bar: SeekBar) = Unit
             override fun onStopTrackingTouch(bar: SeekBar) = Unit
@@ -267,6 +304,7 @@ class PlayerWidgetConfigurationActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (::preview.isInitialized) preview.removeCallbacks(redraw)
         cover?.recycle()
         cover = null
         super.onDestroy()
@@ -287,20 +325,32 @@ class PlayerWidgetConfigurationActivity : Activity() {
     private fun downloadStyle() = DownloadWidgetStyle(theme, transparency, shape)
 
     /** Draws the preview again once covers that it lacks have loaded. */
+    private val redraw = Runnable {
+        if (!isFinishing && !isDestroyed) refresh()
+    }
     private val loaded: () -> Unit = {
-        runOnUiThread { if (!isFinishing && !isDestroyed) refresh() }
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                preview.removeCallbacks(redraw)
+                preview.postOnAnimation(redraw)
+            }
+        }
     }
 
     private fun refresh() {
+        preview.removeCallbacks(redraw)
         val density = resources.displayMetrics.density
         val available = (resources.displayMetrics.widthPixels / density).toInt() - 48
         // Layouts differ by size, so the preview is the widget at its own size.
         val (width, height) = previewSize(available)
         val scale = playerWidgetPreviewScale(width, height, available, PREVIEW_MAX_HEIGHT)
+        // The row's progress fill is drawn into a bitmap. Start with its
+        // full colour so the slider can move in either direction.
+        val player = style().copy(transparency = 0)
         val views = if (downloads) {
-            DownloadQueueWidgetProvider.render(this, downloadStyle(), width, height, null, loaded)
+            DownloadQueueWidgetProvider.render(this, downloadStyle().copy(transparency = 0), width, height, null, loaded)
         } else {
-            PlayerWidgetProvider.render(this, state, cover, style(), width, height, loaded = loaded)
+            PlayerWidgetProvider.render(this, state, cover, player, width, height, loaded = loaded)
         }
         val widget = views.apply(this, preview).apply {
             pivotX = 0f
@@ -308,6 +358,9 @@ class PlayerWidgetConfigurationActivity : Activity() {
             scaleX = scale
             scaleY = scale
         }
+        val covered = !downloads && views.layoutId == R.layout.widget_covers &&
+            CoversWidget.plan(state, player, width, height).coversCard
+        fade = WidgetPreviewFade(widget, views.layoutId, covered)
         preview.removeAllViews()
         preview.layoutParams = preview.layoutParams.apply { this.height = (height * scale * density).toInt() }
         preview.addView(
@@ -327,7 +380,11 @@ class PlayerWidgetConfigurationActivity : Activity() {
             when (look) {
                 PLAYER_WIDGET_CLASSIC -> R.string.player_widget_layout_classic_description
                 PLAYER_WIDGET_DETAILED -> R.string.player_widget_layout_detailed_description
-                else -> R.string.player_widget_layout_covers_description
+                else -> if (mornye) {
+                    R.string.player_widget_layout_mornye_description
+                } else {
+                    R.string.player_widget_layout_covers_description
+                }
             },
         )
         // A station has no length, so its Detailed widget draws no line.
@@ -335,13 +392,17 @@ class PlayerWidgetConfigurationActivity : Activity() {
             playerWidgetShowsProgress(playerWidgetSize(width, height), height)
         findViewById<TextView>(R.id.config_look_description).text =
             if (lineless) "$detail ${getString(R.string.player_widget_layout_no_length)}" else detail
-        // A see-through widget needs something behind it to be judged.
-        preview.background = if (transparency > 0) wallpaperStandIn else null
-        findViewById<TextView>(R.id.config_transparency_value).text =
-            NumberFormat.getPercentInstance().format(transparency / 100.0)
+        showTransparency()
         for ((key, tile) in tiles) select(tile, key == theme)
         for ((key, tile) in shapes) selectShape(tile, key == shape)
         segments.forEachIndexed { index, (key, segment) -> selectSegment(segment, key == look, index, segments.size) }
+    }
+
+    private fun showTransparency() {
+        fade.set(transparency)
+        // A see-through widget needs something behind it to be judged.
+        preview.background = if (transparency > 0) wallpaperStandIn else null
+        findViewById<TextView>(R.id.config_transparency_value).text = percent.format(transparency / 100.0)
     }
 
     /**
@@ -366,8 +427,13 @@ class PlayerWidgetConfigurationActivity : Activity() {
     private fun shapeTile(key: String, label: String): LinearLayout {
         val cut = CoverShape.parse(key) ?: OutsideLook.read(this).shape
         val accent = getColor(R.color.widgetAccent)
+        val outline = if (key.isEmpty() && mornye) {
+            OutsideArt.card(Box.around(24f, 24f, 21f).rect(), MornyeWidget.CORNER)
+        } else {
+            cut.path(SoftShape.COOKIE9, 24f, 24f, 23f)
+        }
         val picture = OutsideArt.sheet(this, 48f, 48f) { canvas ->
-            canvas.drawPath(cut.path(SoftShape.COOKIE9, 24f, 24f, 23f), OutsideArt.fill(accent))
+            canvas.drawPath(outline, OutsideArt.fill(accent))
             if (key.isEmpty()) {
                 OutsideArt.icon(
                     this, canvas, R.drawable.ic_notification_mornye, 24f, 24f, 24f, getColor(R.color.widgetOnAccent),
@@ -409,21 +475,28 @@ class PlayerWidgetConfigurationActivity : Activity() {
 
     /** A swatch drawn from the theme's real palette, with its label below. */
     private fun themeTile(key: String, label: String): LinearLayout {
-        val palette = if (key == "system") if (OutsideArt.isDark(this)) "dark" else "light" else key
-        val colors = PlayerWidgetProvider.palette(this, palette, PlayerWidgetProvider.seed(state))
+        // The card, a cover on it, a line of words and a button.
+        val (card, art, words, button) = if (mornye) {
+            MornyeColors.of(this, key, CoversWidget.seed(state, cover), idle = false)
+                .let { listOf(it.card, it.button, it.words, it.capsule) }
+        } else {
+            val palette = if (key == "system") if (OutsideArt.isDark(this)) "dark" else "light" else key
+            PlayerWidgetProvider.palette(this, palette, PlayerWidgetProvider.seed(state))
+                .let { listOf(it.container, it.tonal, it.onContainer, it.primary) }
+        }
         val swatch = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(dp(12), 0, dp(12), 0)
-            addView(block(colors.tonal, 28, 28, 8), LinearLayout.LayoutParams(dp(28), dp(28)))
+            addView(block(art, 28, 28, if (mornye) 5 else 8), LinearLayout.LayoutParams(dp(28), dp(28)))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(block(colors.onContainer, 36, 6, 3), LinearLayout.LayoutParams(dp(36), dp(6)))
-                addView(block(colors.primary, 24, 12, 6), LinearLayout.LayoutParams(dp(24), dp(12)).apply { topMargin = dp(6) })
+                addView(block(words, 36, 6, 3), LinearLayout.LayoutParams(dp(36), dp(6)))
+                addView(block(button, 24, 12, 6), LinearLayout.LayoutParams(dp(24), dp(12)).apply { topMargin = dp(6) })
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(8)
             })
-            tag = colors.container
+            tag = card
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

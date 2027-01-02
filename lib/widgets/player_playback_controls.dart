@@ -22,6 +22,7 @@ import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/audio_info_sheet.dart';
 import 'package:mornye/widgets/automix_status_badge.dart';
+import 'package:mornye/widgets/centered_between.dart';
 import 'package:mornye/widgets/expressive_button_group.dart';
 import 'package:mornye/widgets/expressive_icon_button.dart';
 import 'package:mornye/widgets/expressive_playback_transport.dart';
@@ -44,6 +45,7 @@ import 'package:mornye/widgets/sleep_timer/sleep_flower.dart'
 import 'package:mornye/widgets/sleep_timer/sleep_timer_pill.dart'
     show SleepPausedBadge;
 import 'package:mornye/widgets/slider_hold.dart' show ScrubTime;
+import 'package:mornye/widgets/song_mixer/mixer_scope.dart';
 import 'package:mornye/widgets/up_next/up_next_stage.dart';
 
 const _mornyeTimelinePadding = 28.0;
@@ -66,6 +68,7 @@ Widget playerTimelineClocks({
   required TextStyle? style,
   required bool mornye,
   bool plain = false,
+  Color? heldColor,
   bool spoken = false,
   Widget? center,
 }) {
@@ -79,45 +82,50 @@ Widget playerTimelineClocks({
     shownSecond = seconds;
     Widget clock(bool remaining) => _mornyeClock(
       plain: plain,
-      MornyePlaybackTime(
-        key: ValueKey('${remaining ? 'remaining' : 'elapsed'}:$mediaId'),
-        // Subtract whole seconds so both labels roll together.
-        seconds: remaining
-            ? (duration.inSeconds - seconds).clamp(0, duration.inSeconds)
-            : seconds,
-        remaining: remaining,
-        style: style,
-        hours: spoken,
+      _HeldTint(
+        color: scrubbing ? heldColor ?? style?.color : style?.color,
+        builder: (color) => MornyePlaybackTime(
+          key: ValueKey('${remaining ? 'remaining' : 'elapsed'}:$mediaId'),
+          // Subtract whole seconds so both labels roll together.
+          seconds: remaining
+              ? (duration.inSeconds - seconds).clamp(0, duration.inSeconds)
+              : seconds,
+          remaining: remaining,
+          style: style?.copyWith(color: color),
+          hours: spoken,
+        ),
       ),
     );
-    return labels = Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: mornye && center != null
-          ? CrossAxisAlignment.start
-          : CrossAxisAlignment.center,
-      children: [
-        if (mornye)
-          clock(false)
-        else
-          ScrubTime(
+    final elapsed = mornye
+        ? clock(false)
+        : ScrubTime(
             format(seconds),
             style: style,
             scrubbing: scrubbing,
             alignment: Alignment.centerLeft,
-          ),
-        if (center != null) Expanded(child: Center(child: center)),
-        if (mornye)
-          clock(true)
-        else
-          PlayerLengthClock(
+          );
+    final end = mornye
+        ? clock(true)
+        : PlayerLengthClock(
             seconds: seconds,
             length: duration.inSeconds,
             format: format,
             style: style,
             scrubbing: scrubbing,
-          ),
-      ],
-    );
+          );
+    // The end clock is wider than the elapsed one, for a finger or by its
+    // minus, and must not push the pill off the middle.
+    return labels = center == null
+        ? Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [elapsed, end],
+          )
+        : CenteredBetween(
+            left: elapsed,
+            center: center,
+            right: end,
+            alignTop: mornye,
+          );
   }
 
   Widget clocks(Duration? preview) => Consumer(
@@ -148,6 +156,25 @@ Widget playerTimelineClocks({
       return inputs = clocks(preview);
     },
   );
+}
+
+/// Fades the colour [builder] draws with to a new [color].
+class _HeldTint extends StatelessWidget {
+  const _HeldTint({required this.color, required this.builder});
+
+  final Color? color;
+  final Widget Function(Color? color) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final motion = MornyeMotion.effects;
+    return TweenAnimationBuilder<Color?>(
+      tween: ColorTween(end: color),
+      duration: motion.duration,
+      curve: motion.curve,
+      builder: (context, color, _) => builder(color),
+    );
+  }
 }
 
 /// The Material phone player's control shapes: a veil of the text colour
@@ -209,8 +236,13 @@ class PlayerPlaybackControls extends ConsumerWidget {
     this.edgeAligned = false,
     this.showPlaybackModes = true,
     this.phoneLayout = false,
+    this.mornyeModes = false,
     this.kind = MediaKind.song,
   });
+
+  /// A Mornye tablet on its side has shuffle and repeat at the transport's
+  /// ends, which a phone has in the queue.
+  final bool mornyeModes;
 
   /// The Material phone player: the transport across the content column and
   /// pills under the timeline without a solid fill.
@@ -226,7 +258,11 @@ class PlayerPlaybackControls extends ConsumerWidget {
     final controller = ref.read(musicPlayerControllerProvider);
     final mornye = context.isMornye;
     final isPlaying = ref.watch(playbackPlayingProvider);
-    final isLoading = ref.watch(playbackLoadingProvider);
+    final isLoading = ref.watch(
+      isDesktopPlatform
+          ? playbackControlsLoadingProvider
+          : playbackLoadingProvider,
+    );
     final l10n = context.l10n;
     final live = kind.isLive;
     final spoken = kind.isSpoken;
@@ -276,7 +312,10 @@ class PlayerPlaybackControls extends ConsumerWidget {
     );
     final qualityBadges = pausedBySleep ?? formatBadges;
     final showModes =
-        kind.isSong && showPlaybackModes && (!mornye || edgeAligned);
+        kind.isSong &&
+        showPlaybackModes &&
+        (!mornye || edgeAligned || mornyeModes);
+    final tabletSong = showModes && mornyeModes;
     final skipSize = desktopMornye ? 30.0 : 40.0;
     final playPauseSize = desktopMornye
         ? (isPlaying ? 34.0 : 32.0)
@@ -311,101 +350,117 @@ class PlayerPlaybackControls extends ConsumerWidget {
           else
             // Position ticks repaint only the timeline.
             RepaintBoundary(
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: edgeAligned
-                      ? 0
-                      : mornye
-                      ? _mornyeTimelinePadding
-                      : 16,
-                ),
-                child: Column(
-                  children: [
-                    SliderTheme(
-                      data: SliderThemeData(
-                        trackHeight: 4,
-                        activeTrackColor: mornye
-                            ? colorScheme.onSurface
-                            : colorScheme.primary,
-                        // Material matches the volume slider's M3 inactive
-                        // track below it.
-                        inactiveTrackColor: mornye
-                            ? colorScheme.onSurface.withValues(alpha: 0.18)
-                            : colorScheme.secondaryContainer,
-                        thumbColor: mornye
-                            ? colorScheme.onSurface
-                            : colorScheme.primary,
-                        // A 7dp thumb was hard to grab; 10dp with a 24dp overlay
-                        // gives the drag gesture a full-size target.
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 10,
-                        ),
-                        overlayShape: const RoundSliderOverlayShape(
-                          overlayRadius: 24,
-                        ),
-                      ),
-                      child: UpNextPart(
-                        role: UpNextPartRole.seek,
-                        child: playerSeekSlider(
-                          mediaId: mediaId,
-                          duration: duration,
-                          preview: seekPreview,
-                          edgeAligned: edgeAligned,
-                        ),
-                      ),
-                    ),
-                    if (!mornye) const SizedBox(height: 8),
-                    // Mornye sets the times and the pill between them
-                    // close under the track, inside its touch band.
-                    Transform.translate(
-                      offset: Offset(0, mornye ? -mornyeTimelineLineLift : 0),
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: edgeAligned
-                              ? 0
-                              : mornye
-                              ? MornyePlayerSlider.horizontalInset
-                              : 12,
-                        ),
-                        child: playerTimelineClocks(
-                          mediaId: mediaId,
-                          duration: duration,
-                          seekPreview: seekPreview,
-                          style: timeStyle,
-                          mornye: mornye,
-                          plain: desktopMornye,
-                          spoken: spoken,
-                          // Talk has no audio format to show here and no AutoMix; its
-                          // speed takes the place, always in reach.
-                          center: spoken
-                              ? Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    PlayerSpeedChip(colorScheme: colorScheme),
-                                    ?pausedBySleep,
-                                  ],
+              // The clocks' touch band reaches under a tablet's transport,
+              // which stands closer to them.
+              child: Align(
+                alignment: Alignment.topCenter,
+                heightFactor: tabletSong ? 0.54 : 1,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: edgeAligned
+                        ? 0
+                        : mornye
+                        ? _mornyeTimelinePadding
+                        : 16,
+                  ),
+                  child: Column(
+                    children: [
+                      SliderTheme(
+                        data: SliderThemeData(
+                          trackHeight: 4,
+                          // At rest it is as soft as the volume track; a held
+                          // one brightens. A pointer's stays full.
+                          activeTrackColor: mornye
+                              ? colorScheme.onSurface.withValues(
+                                  alpha: isDesktopPlatform ? 1 : 0.7,
                                 )
-                              : isDesktopPlatform
-                              ? AutoMixStatusBadge(idle: qualityBadges)
-                              : Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    qualityBadges,
-                                    Transform.translate(
-                                      offset: Offset(
-                                        0,
-                                        mornye
-                                            ? mornyeTimelineLineHeight - 44
-                                            : 0,
-                                      ),
-                                      child: const AutoMixStatusBadge(),
-                                    ),
-                                  ],
-                                ),
+                              : colorScheme.primary,
+                          // Material matches the volume slider's M3 inactive
+                          // track below it.
+                          inactiveTrackColor: mornye
+                              ? colorScheme.onSurface.withValues(alpha: 0.18)
+                              : colorScheme.secondaryContainer,
+                          thumbColor: mornye
+                              ? colorScheme.onSurface
+                              : colorScheme.primary,
+                          // A 7dp thumb was hard to grab; 10dp with a 24dp overlay
+                          // gives the drag gesture a full-size target.
+                          thumbShape: const RoundSliderThumbShape(
+                            enabledThumbRadius: 10,
+                          ),
+                          overlayShape: const RoundSliderOverlayShape(
+                            overlayRadius: 24,
+                          ),
+                        ),
+                        child: UpNextPart(
+                          role: UpNextPartRole.seek,
+                          child: SongMixerPart(
+                            role: SongMixerPartRole.seek,
+                            child: playerSeekSlider(
+                              mediaId: mediaId,
+                              duration: duration,
+                              preview: seekPreview,
+                              edgeAligned: edgeAligned,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                      if (!mornye) const SizedBox(height: 8),
+                      // Mornye sets the times and the pill between them
+                      // close under the track, inside its touch band.
+                      Transform.translate(
+                        offset: Offset(0, mornye ? -mornyeTimelineLineLift : 0),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: edgeAligned
+                                ? 0
+                                : mornye
+                                ? MornyePlayerSlider.horizontalInset
+                                : 12,
+                          ),
+                          child: playerTimelineClocks(
+                            mediaId: mediaId,
+                            duration: duration,
+                            seekPreview: seekPreview,
+                            style: timeStyle,
+                            mornye: mornye,
+                            plain: desktopMornye,
+                            heldColor: isDesktopPlatform
+                                ? null
+                                : colorScheme.onSurface,
+                            spoken: spoken,
+                            // Talk has no audio format to show here and no AutoMix; its
+                            // speed takes the place, always in reach.
+                            center: spoken
+                                ? Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      PlayerSpeedChip(colorScheme: colorScheme),
+                                      ?pausedBySleep,
+                                    ],
+                                  )
+                                : isDesktopPlatform || tabletSong
+                                ? AutoMixStatusBadge(idle: qualityBadges)
+                                : Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      qualityBadges,
+                                      Transform.translate(
+                                        offset: Offset(
+                                          0,
+                                          mornye
+                                              ? mornyeTimelineLineHeight - 44
+                                              : 0,
+                                        ),
+                                        child: const AutoMixStatusBadge(),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -523,7 +578,10 @@ class PlayerPlaybackControls extends ConsumerWidget {
                         role: UpNextPartRole.play,
                         // The large icon button's square shape.
                         corner: 28,
-                        child: button,
+                        child: SongMixerPart(
+                          role: SongMixerPartRole.play,
+                          child: button,
+                        ),
                       ),
                 previousIcon: skip == null
                     ? null
@@ -570,7 +628,9 @@ class PlayerPlaybackControls extends ConsumerWidget {
           else
             Padding(
               padding: EdgeInsets.symmetric(
-                horizontal: mornye && !edgeAligned ? (compact ? 16 : 32) : 0,
+                horizontal: mornye && !edgeAligned
+                    ? (compact || mornyeModes ? 16 : 32)
+                    : 0,
               ),
               child: Row(
                 // Edge to edge, the shuffle and repeat buttons line up with
@@ -583,6 +643,8 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     PlayerPlaybackModeButton(
                       mode: PlayerPlaybackMode.shuffle,
                       colorScheme: colorScheme,
+                      mornyeIconSize: 19,
+                      dimWhenOff: mornyeModes,
                     ),
                   // Previous and next stay at the row's ends, smaller, and
                   // move by chapter when the item has chapters. The keys keep
@@ -641,40 +703,47 @@ class PlayerPlaybackControls extends ConsumerWidget {
                       onPressed: controller.previous,
                     ),
                   if (mornye)
-                    MornyePlaybackButton(
-                      key: const ValueKey('transport-play'),
-                      icon: isPlaying
-                          ? CupertinoIcons.pause_fill
-                          : CupertinoIcons.play_fill,
-                      tooltip: isPlaying
-                          ? context.l10n.actionPause
-                          : context.l10n.tooltipPlay,
-                      color: colorScheme.onSurface,
-                      iconSize: playPauseSize,
-                      // A smaller play glyph keeps the same 68dp touch target and
-                      // does not move the timeline, artwork or adjacent buttons.
-                      padding: EdgeInsets.all((68 - playPauseSize) / 2),
-                      loading: isLoading,
-                      onPressed: () => controller.togglePlayPause(isPlaying),
+                    SongMixerPart(
+                      key: const ValueKey('transport-play-part'),
+                      role: SongMixerPartRole.play,
+                      child: MornyePlaybackButton(
+                        key: const ValueKey('transport-play'),
+                        icon: isPlaying
+                            ? CupertinoIcons.pause_fill
+                            : CupertinoIcons.play_fill,
+                        tooltip: isPlaying
+                            ? context.l10n.actionPause
+                            : context.l10n.tooltipPlay,
+                        color: colorScheme.onSurface,
+                        iconSize: playPauseSize,
+                        // A smaller play glyph keeps the same 68dp touch target and
+                        // does not move the timeline, artwork or adjacent buttons.
+                        padding: EdgeInsets.all((68 - playPauseSize) / 2),
+                        loading: isLoading,
+                        onPressed: () => controller.togglePlayPause(isPlaying),
+                      ),
                     )
                   else
-                    ExpressiveIconButton(
-                      size: 68,
-                      iconSize: 44,
-                      selected: isPlaying,
-                      backgroundColor: colorScheme.primary,
-                      foregroundColor: colorScheme.onPrimary,
-                      tooltip: isPlaying
-                          ? context.l10n.actionPause
-                          : context.l10n.tooltipPlay,
-                      icon: isLoading
-                          ? AppLoadingIndicator(
-                              color: colorScheme.onSurfaceVariant,
-                            )
-                          : Icon(isPlaying ? Icons.pause : Icons.play_arrow),
-                      onPressed: isLoading
-                          ? null
-                          : () => controller.togglePlayPause(isPlaying),
+                    SongMixerPart(
+                      role: SongMixerPartRole.play,
+                      child: ExpressiveIconButton(
+                        size: 68,
+                        iconSize: 44,
+                        selected: isPlaying,
+                        backgroundColor: colorScheme.primary,
+                        foregroundColor: colorScheme.onPrimary,
+                        tooltip: isPlaying
+                            ? context.l10n.actionPause
+                            : context.l10n.tooltipPlay,
+                        icon: isLoading
+                            ? AppLoadingIndicator(
+                                color: colorScheme.onSurfaceVariant,
+                              )
+                            : Icon(isPlaying ? Icons.pause : Icons.play_arrow),
+                        onPressed: isLoading
+                            ? null
+                            : () => controller.togglePlayPause(isPlaying),
+                      ),
                     ),
                   if (skip != null && mornye)
                     MornyePlaybackButton(
@@ -736,6 +805,8 @@ class PlayerPlaybackControls extends ConsumerWidget {
                     PlayerPlaybackModeButton(
                       mode: PlayerPlaybackMode.repeat,
                       colorScheme: colorScheme,
+                      mornyeIconSize: 19,
+                      dimWhenOff: mornyeModes,
                     ),
                 ],
               ),
@@ -751,6 +822,14 @@ class PlayerPlaybackControls extends ConsumerWidget {
 
 enum PlayerPlaybackMode { autoplay, repeat, shuffle }
 
+/// What a tap on the repeat button sets after [mode].
+AudioServiceRepeatMode nextRepeatMode(AudioServiceRepeatMode? mode) =>
+    switch (mode) {
+      null || AudioServiceRepeatMode.none => AudioServiceRepeatMode.all,
+      AudioServiceRepeatMode.all => AudioServiceRepeatMode.one,
+      _ => AudioServiceRepeatMode.none,
+    };
+
 /// The state and action of [mode], watched by the button that shows it.
 ({bool selected, IconData icon, String tooltip, VoidCallback onPressed})
 watchPlaybackMode(
@@ -758,7 +837,8 @@ watchPlaybackMode(
   WidgetRef ref,
   PlayerPlaybackMode mode,
 ) {
-  final controller = ref.read(musicPlayerControllerProvider);
+  // Only a tap needs the player: the page over the lock screen has none.
+  MusicPlayerController controller() => ref.read(musicPlayerControllerProvider);
   late final bool selected;
   late final IconData icon;
   late final String tooltip;
@@ -782,7 +862,7 @@ watchPlaybackMode(
       tooltip = selected
           ? context.l10n.nowPlayingShuffleOn
           : context.l10n.nowPlayingPlayInOrder;
-      onPressed = () => controller.setShuffle(!selected);
+      onPressed = () => controller().setShuffle(!selected);
     case PlayerPlaybackMode.repeat:
       final repeatMode = ref.watch(
         playbackStateProvider.select(
@@ -798,11 +878,7 @@ watchPlaybackMode(
         AudioServiceRepeatMode.none => context.l10n.nowPlayingRepeatOff,
         _ => context.l10n.nowPlayingRepeatAll,
       };
-      onPressed = () => controller.setRepeatMode(switch (repeatMode) {
-        AudioServiceRepeatMode.none => AudioServiceRepeatMode.all,
-        AudioServiceRepeatMode.all => AudioServiceRepeatMode.one,
-        _ => AudioServiceRepeatMode.none,
-      });
+      onPressed = () => controller().setRepeatMode(nextRepeatMode(repeatMode));
   }
   return (
     selected: selected,

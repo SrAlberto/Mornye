@@ -161,6 +161,21 @@ void main() {
   final binding = PerformanceTestBinding.ensureInitialized();
   // Run the card round trips separately so they cannot warm the main probe.
   const pictures = bool.fromEnvironment('MORNYE_MOTION_PICTURES');
+  const roundTrips = bool.fromEnvironment('MORNYE_MOTION_ROUND_TRIPS');
+  const generalFirst = bool.fromEnvironment('MORNYE_MOTION_GENERAL_FIRST');
+  // A different first route helps separate the first layout and shader
+  // work from the cost of decoding the album cover.
+  const first = String.fromEnvironment(
+    'MORNYE_MOTION_FIRST_TARGET',
+    defaultValue: 'Album',
+  );
+  const targets = ['Album', 'Settings', 'Menu'];
+  // Vary only the idle time on the landing page to separate engine
+  // startup work from the cost of opening the first card.
+  const initialWaitMs = int.fromEnvironment(
+    'MORNYE_MOTION_FIRST_WAIT_MS',
+    defaultValue: 800,
+  );
   const requested = String.fromEnvironment(
     'MORNYE_MOTION_TIERS',
     defaultValue: 'mid',
@@ -202,7 +217,7 @@ void main() {
       // A cold engine can still be creating its first surface when the
       // delay ends. Wait for the home frame only, without visiting a target.
       await Future.wait([
-        probe.wait(const Duration(milliseconds: 800)),
+        probe.wait(const Duration(milliseconds: initialWaitMs)),
         binding.waitUntilFirstFrameRasterized.timeout(
           const Duration(seconds: 10),
         ),
@@ -216,9 +231,13 @@ void main() {
         TestGesture? finger,
       ) async {
         final closing = finger == null;
-        final trackBounds = !pictures && target != 'Appearance';
+        final trackBounds = !pictures && !target.startsWith('Appearance');
+        // The route's first offstage build can precede the first position
+        // sample. Keep the last vsync before release to find it in frames.
+        final previous = binding.currentSystemFrameTimeStamp;
         final clock = Stopwatch()..start();
         final positions = <List<num>>[];
+        final rates = <List<num>>[];
         final bounds = <List<num>>[];
         final settled = Completer<void>();
         void sample(Duration _) {
@@ -227,6 +246,12 @@ void main() {
           final animation = route is SteadyStartRoute
               ? route.entranceAnimation
               : route?.animation;
+          // The rate published after a visit can be the idle rate. Keep
+          // changes alongside the actual vsync intervals during motion.
+          final rate = tester.view.display.refreshRate;
+          if (rates.isEmpty || rates.last.last != rate) {
+            rates.add([positions.length, rate]);
+          }
           positions.add([
             clock.elapsedMicroseconds,
             binding.currentSystemFrameTimeStamp.inMicroseconds,
@@ -286,9 +311,11 @@ void main() {
         results.add({
           'target': target,
           'visit': visit,
+          'previous_vsync_us': previous.inMicroseconds,
           'first_motion_us': first,
           'half_motion_us': half,
           'positions': positions,
+          'display_rates': rates,
           'bounds': bounds,
         });
       }
@@ -298,7 +325,8 @@ void main() {
         final finger = await tester.startGesture(tester.getCenter(control));
         await probe.wait(const Duration(milliseconds: 65));
         await measure(target, visit, finger);
-        final closed = observer.route!.completed;
+        final pushed = observer.route!;
+        final closed = pushed.completed;
         if (target == 'Settings') {
           final tile = find.byWidgetPredicate(
             (widget) =>
@@ -306,8 +334,11 @@ void main() {
                 widget.place == SettingsPlace.appearance,
           );
           await tap(tile, 'Appearance', visit);
+          // The nested push replaced the observer's route. Sample the
+          // original Settings page when its own return starts.
+          observer.route = pushed;
         }
-        if (pictures) {
+        if (pictures || roundTrips) {
           await measure('$target back', visit, null);
         } else {
           observer.navigator!.pop();
@@ -319,7 +350,8 @@ void main() {
       binding.addTimingsCallback(record);
       try {
         if (pictures) {
-          for (final place in [SettingsPlace.lyrics, SettingsPlace.general]) {
+          const places = [SettingsPlace.lyrics, SettingsPlace.general];
+          for (final place in generalFirst ? places.reversed : places) {
             final tile = find.byWidgetPredicate(
               (widget) => widget is PlaceTileBox && widget.place == place,
             );
@@ -332,7 +364,8 @@ void main() {
             }
           }
         } else {
-          for (final target in ['Album', 'Settings', 'Menu']) {
+          expect(targets, contains(first));
+          for (final target in [first, ...targets.where((t) => t != first)]) {
             for (var visit = 1; visit <= 3; visit++) {
               await tap(find.text(target), target, visit);
               expect(observer.navigator!.canPop(), isFalse);
@@ -347,10 +380,14 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await probe.finish(
         metadata: {
+          'initial_wait_ms': initialWaitMs,
           'scope': pictures
               ? 'Settings cards from finger up or pop to route progress after paint.'
+              : roundTrips
+              ? 'Push and pop progress after paint, including the return from Settings.'
               : 'Pointer release to route progress after layout and paint. No display latency.',
           'position_columns': ['elapsed_us', 'vsync_us', 'route_progress'],
+          'display_rate_columns': ['sample', 'reported_hz'],
           'bounds_columns': [
             'sample',
             'left_dp',

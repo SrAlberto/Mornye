@@ -19,6 +19,7 @@ import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/theme/material_motion.dart';
 import 'package:mornye/theme/material_symbols.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/mornye_touch_ink.dart';
 import 'package:mornye/widgets/app_switch.dart';
 import 'package:mornye/widgets/app_checkbox.dart';
 import 'package:mornye/widgets/app_content_card.dart';
@@ -52,6 +53,7 @@ import 'package:mornye/widgets/decorative_phase.dart';
 import 'package:mornye/widgets/on_screen_listener.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/library_search_results.dart';
+import 'package:mornye/widgets/player_look/look_dock.dart' show LookDock;
 import 'package:mornye/screens/library_artist_screen.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
@@ -158,6 +160,8 @@ import 'package:mornye/screens/settings/link_desktop_settings_page.dart';
 import 'package:mornye/screens/settings/link_settings_page.dart';
 import 'package:mornye/screens/settings/places/settings_place.dart';
 import 'package:mornye/screens/settings/places/settings_place_route.dart';
+import 'package:mornye/screens/recognition/mornye/identify_route.dart'
+    show IdentifyButtonLight;
 import 'package:mornye/screens/recognition/recognition_route.dart';
 import 'package:mornye/screens/network_storage_screen.dart';
 import 'package:mornye/screens/now_playing_screen.dart';
@@ -193,6 +197,7 @@ import 'package:mornye/utils/arrival_day.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/nav_bar_inset.dart';
 import 'package:mornye/utils/page_choices.dart';
+import 'package:mornye/utils/spoken_time_left.dart';
 import 'package:mornye/utils/string_utils.dart' show formatClock;
 import 'package:mornye/widgets/desktop/desktop_commands.dart'
     show openDesktopNowPlaying;
@@ -239,6 +244,7 @@ import 'package:mornye/widgets/loaded_sliver_fade_in.dart';
 import 'package:mornye/widgets/audio_quality_badges.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
 import 'package:mornye/widgets/cover_caption.dart';
+import 'package:mornye/widgets/settled_blur.dart';
 import 'package:mornye/widgets/shelf_tile_ink.dart';
 import 'package:mornye/widgets/extension_icon_image.dart';
 import 'package:mornye/widgets/motion/rolling_line.dart';
@@ -266,6 +272,7 @@ import 'package:mornye/widgets/search_sleeves/sleeve_face.dart';
 import 'package:mornye/widgets/search_sleeves/sleeve_stack.dart';
 import 'package:mornye/widgets/search_sleeves/sleeve_tone.dart';
 import 'package:mornye/widgets/steady_sliver_box.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 import 'package:mornye/widgets/track_detail_actions.dart';
 import 'package:mornye/widgets/track_card.dart'
     show materialRowCoverRadius, materialRowCoverSize;
@@ -283,6 +290,16 @@ import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/library_genres_provider.dart';
 import 'package:mornye/providers/library_song_reads.dart';
 import 'package:mornye/screens/library_directory_screen.dart';
+import 'package:mornye/screens/tv/tv_collection.dart';
+import 'package:mornye/screens/tv/tv_collection_page.dart';
+import 'package:mornye/screens/tv/tv_player_page.dart';
+import 'package:mornye/widgets/tv/tv_art.dart';
+import 'package:mornye/widgets/tv/tv_controls.dart';
+import 'package:mornye/widgets/tv/tv_item.dart';
+import 'package:mornye/widgets/tv/tv_page_route.dart';
+import 'package:mornye/widgets/tv/tv_room.dart';
+import 'package:mornye/widgets/tv/tv_room_shell.dart';
+import 'package:mornye/widgets/tv/tv_stage.dart';
 
 export 'package:mornye/screens/extension_collection_screens.dart';
 
@@ -308,6 +325,7 @@ part 'home_tab_shelf_pages.dart';
 part 'home_tab_spoken.dart';
 part 'home_tab_stage.dart';
 part 'home_tab_status.dart';
+part 'home_tab_tv.dart';
 part 'home_tab_unfinished.dart';
 part 'home_tab_widgets.dart';
 
@@ -445,6 +463,10 @@ class _HomeTabState extends ConsumerState<HomeTab>
   String? _searchSelectionAnchor;
 
   double _exploreCardSize(BuildContext context) {
+    // As wide as the covers of a Mornye tablet's own shelves.
+    if (context.isMornye && _homeTabletSize(context)) {
+      return _homeMornyeTabletCoverSize + 12;
+    }
     // Six phone-sized cards across an iPad made the feed look like a desktop
     // page zoomed out. A higher tablet cap gives roughly five generous cards
     // in portrait while leaving all phone sizes unchanged. A desktop pane is
@@ -1545,8 +1567,9 @@ class _HomeTabState extends ConsumerState<HomeTab>
         pinned: true,
         automaticallyImplyLeading: false,
         toolbarHeight: mornye ? 52 : titleBarInset + 60,
-        backgroundColor: Theme.of(context).colorScheme.surface,
+        backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
+        flexibleSpace: const TopBarFrost(),
         titleSpacing: 0,
         title: LayoutBuilder(
           builder: (context, constraints) {
@@ -2047,7 +2070,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(
-          Icons.extension_outlined,
+          context.adaptiveIcon(Icons.extension_outlined),
           size: 56,
           color: colorScheme.onSurfaceVariant,
         ),

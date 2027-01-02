@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:json_annotation/json_annotation.dart';
+import 'package:mornye/models/animation_choice.dart';
 import 'package:mornye/models/album_track_time.dart';
 import 'package:mornye/models/automix_options.dart';
 import 'package:mornye/models/home_layout.dart';
@@ -170,6 +171,8 @@ double animationSpeedFromJson(Object? value) => value is num && value.isFinite
 const librarySortModes = [
   'latest',
   'oldest',
+  'modified-newest',
+  'modified-oldest',
   'size-desc',
   'size-asc',
   'a-z',
@@ -214,6 +217,12 @@ String libraryAlbumSortModeFromJson(Object? value) =>
     ].contains(value)
     ? value as String
     : 'a-z';
+
+String libraryArtistSortFromJson(Object? value) =>
+    const ['songs', 'latest'].contains(value) ? value as String : 'a-z';
+
+String libraryArtistAlbumSortFromJson(Object? value) =>
+    const ['year-asc', 'a-z'].contains(value) ? value as String : 'year-desc';
 
 const lyricsTranslationSaveToSongFile = 'songFile';
 const lyricsTranslationSaveToMlrc = 'mlrc';
@@ -267,6 +276,9 @@ class AppSettings {
   final double playbackNormalizationPreamp;
   @JsonKey(fromJson: playbackNormalizationModeFromJson)
   final String playbackNormalizationMode; // 'track' or 'album'
+  // The quietest song in the Library sets the pre-amp, in place of the value
+  // above, so that no song has to be turned up.
+  final bool playbackNormalizationAutomatic;
   // Also turn up songs whose tags ask for more gain, not only turn down.
   final bool playbackNormalizationBoost;
   // Decibels added to everything that keeps no gain of its own, on top of
@@ -278,6 +290,7 @@ class AppSettings {
   @JsonKey(fromJson: loudVolumeLevelFromJson)
   final int loudVolumeLevel; // One of [loudVolumeLevels].
   final bool pauseOnMute;
+  final bool pauseOnSleep; // Computers only.
   // One of [headphoneResumeModes].
   @JsonKey(readValue: readHeadphoneResume, fromJson: headphoneResumeFromJson)
   final String headphoneResume;
@@ -420,6 +433,10 @@ class AppSettings {
   /// Dolby song that is playing.
   final String windowsDolbyLoudness;
 
+  /// Add to queue puts songs right after the current one, in the order they
+  /// are added, before the rest of the list. Off, they go behind the list.
+  final bool queuePlaysFirst;
+
   /// Adding a song already coming up in the queue moves that entry instead
   /// of queueing a second copy. The current and played entries stay.
   final bool queueNoDuplicates;
@@ -481,6 +498,18 @@ class AppSettings {
   final bool autoHideLyricsControlsWithAccessibility;
   // Material: idle lyrics shrink the player to a slim bar, not hide it.
   final bool compactPlayer;
+
+  /// The mixer in the lyrics menu, where songs can be taken apart.
+  final bool songMixer;
+
+  /// Whether the downloaded model does it, where the system could too.
+  final bool songMixerModel;
+
+  /// A slider for each part of the music, once the model is here.
+  final bool songMixerSplit;
+
+  /// Sliders that run up and down in place of sideways.
+  final bool songMixerUpright;
   final bool isFirstLaunch;
   final bool checkForUpdates;
   final String updateChannel;
@@ -505,9 +534,11 @@ class AppSettings {
   @JsonKey(fromJson: libraryAlbumSortModeFromJson)
   final String libraryAlbumSortMode;
 
-  /// A Library artist opens on all their songs instead of their albums:
-  /// the view chosen last on an artist.
-  final bool libraryArtistShowsSongs;
+  /// How Mornye's Artists list and an artist's albums are ordered.
+  @JsonKey(fromJson: libraryArtistSortFromJson)
+  final String libraryArtistSort;
+  @JsonKey(fromJson: libraryArtistAlbumSortFromJson)
+  final String libraryArtistAlbumSort;
 
   @JsonKey(unknownEnumValue: LibraryArtistGrouping.album)
   final LibraryArtistGrouping libraryArtistGrouping;
@@ -618,6 +649,10 @@ class AppSettings {
   /// brings back the earlier inset list with fewer columns.
   final bool desktopSongsTable;
 
+  /// Mornye on a phone or tablet: Songs names each file's format after its
+  /// artist.
+  final bool mornyeSongFormat;
+
   /// Material on a computer: the player at the bottom stays open with its
   /// controls, instead of only under the pointer.
   final bool desktopPlayerExpanded;
@@ -639,6 +674,14 @@ class AppSettings {
   /// designed speed, 2 twice as fast.
   @JsonKey(fromJson: animationSpeedFromJson)
   final double animationSpeed;
+
+  /// Whether the device decides which animations play.
+  @JsonKey(unknownEnumValue: AnimationChoice.automatic)
+  final AnimationChoice animationChoice;
+
+  /// The parts without animations while [animationChoice] is custom.
+  @JsonKey(fromJson: motionAreasFromJson, toJson: motionAreasToJson)
+  final Set<MotionArea> animationsOff;
   final String
   extensionVerificationBrowserMode; // 'external_first' or 'in_app_first'
   final String locale;
@@ -771,6 +814,10 @@ class AppSettings {
   /// Align AI translations and readings to sung words instead of whole lines.
   final bool lyricsAiWordSync;
 
+  /// Listen to songs as they play, to time the words of lyrics that only
+  /// time their lines.
+  final bool lyricsTimeWords;
+
   /// Where saved lyrics translations go: [lyricsTranslationSaveToSongFile],
   /// the song's own lyrics where they can carry them, or
   /// [lyricsTranslationSaveToMlrc], a `.mlrc` file next to the song.
@@ -828,11 +875,13 @@ class AppSettings {
     this.playbackNormalization = false,
     this.playbackNormalizationPreamp = 0,
     this.playbackNormalizationMode = 'track',
+    this.playbackNormalizationAutomatic = false,
     this.playbackNormalizationBoost = false,
     this.playbackGain = 0,
     this.confirmLoudVolume = true,
     this.loudVolumeLevel = 80,
     this.pauseOnMute = true,
+    this.pauseOnSleep = false,
     this.headphoneResume = 'off',
     this.shuffleLibraryWhenEmpty = true,
     this.stopWhenClearedFromRecents = false,
@@ -877,6 +926,7 @@ class AppSettings {
     this.spatialAudio = true,
     this.windowsDolbyEngine = true,
     this.windowsDolbyLoudness = 'match',
+    this.queuePlaysFirst = false,
     this.queueNoDuplicates = false,
     this.queueLocked = false,
     this.exclusiveOutput = false,
@@ -899,6 +949,10 @@ class AppSettings {
     this.autoHideLyricsControls = true,
     this.autoHideLyricsControlsWithAccessibility = false,
     this.compactPlayer = false,
+    this.songMixer = true,
+    this.songMixerModel = true,
+    this.songMixerSplit = true,
+    this.songMixerUpright = false,
     this.isFirstLaunch = true,
     this.checkForUpdates = true,
     this.updateChannel = 'stable',
@@ -915,7 +969,8 @@ class AppSettings {
     this.historyFilterMode = 'all',
     this.historySortMode = 'latest',
     this.libraryAlbumSortMode = 'a-z',
-    this.libraryArtistShowsSongs = false,
+    this.libraryArtistSort = 'a-z',
+    this.libraryArtistAlbumSort = 'year-desc',
     this.libraryArtistGrouping = LibraryArtistGrouping.album,
     this.defaultLibraryView = 'last',
     this.libraryQualityLabelMode = AppSettings.libraryQualityLabelBitDepthOnly,
@@ -957,11 +1012,14 @@ class AppSettings {
     this.hideStatusBar = false,
     this.seasonalDecoration = true,
     this.desktopSongsTable = true,
+    this.mornyeSongFormat = false,
     this.desktopPlayerExpanded = false,
     this.borderlessTitleBarAutoHide = BorderlessTitleBarAutoHide.nowPlaying,
     this.desktopCloseBehavior = DesktopCloseBehavior.quit,
     this.interfaceScale = 1,
     this.animationSpeed = 1,
+    this.animationChoice = AnimationChoice.automatic,
+    this.animationsOff = const {},
     this.extensionVerificationBrowserMode = 'in_app_first',
     this.locale = 'system',
     this.lyricsMode = 'embed',
@@ -1023,6 +1081,7 @@ class AppSettings {
     this.lyricsRomanize = true,
     this.lyricsRomanizedMainLine = false,
     this.lyricsAiWordSync = false,
+    this.lyricsTimeWords = false,
     this.lyricsTranslationSaveTo = lyricsTranslationSaveToSongFile,
     this.lyricsTranslationAutoSave = false,
     this.lyricsTranslateDownloads = false,
@@ -1091,11 +1150,13 @@ class AppSettings {
     bool? playbackNormalization,
     double? playbackNormalizationPreamp,
     String? playbackNormalizationMode,
+    bool? playbackNormalizationAutomatic,
     bool? playbackNormalizationBoost,
     double? playbackGain,
     bool? confirmLoudVolume,
     int? loudVolumeLevel,
     bool? pauseOnMute,
+    bool? pauseOnSleep,
     String? headphoneResume,
     bool? shuffleLibraryWhenEmpty,
     bool? stopWhenClearedFromRecents,
@@ -1140,6 +1201,7 @@ class AppSettings {
     bool? spatialAudio,
     bool? windowsDolbyEngine,
     String? windowsDolbyLoudness,
+    bool? queuePlaysFirst,
     bool? queueNoDuplicates,
     bool? queueLocked,
     bool? exclusiveOutput,
@@ -1162,6 +1224,10 @@ class AppSettings {
     bool? autoHideLyricsControls,
     bool? autoHideLyricsControlsWithAccessibility,
     bool? compactPlayer,
+    bool? songMixer,
+    bool? songMixerModel,
+    bool? songMixerSplit,
+    bool? songMixerUpright,
     bool? isFirstLaunch,
     bool? checkForUpdates,
     String? updateChannel,
@@ -1178,7 +1244,8 @@ class AppSettings {
     String? historyFilterMode,
     String? historySortMode,
     String? libraryAlbumSortMode,
-    bool? libraryArtistShowsSongs,
+    String? libraryArtistSort,
+    String? libraryArtistAlbumSort,
     LibraryArtistGrouping? libraryArtistGrouping,
     String? defaultLibraryView,
     String? libraryQualityLabelMode,
@@ -1218,11 +1285,14 @@ class AppSettings {
     bool? hideStatusBar,
     bool? seasonalDecoration,
     bool? desktopSongsTable,
+    bool? mornyeSongFormat,
     bool? desktopPlayerExpanded,
     BorderlessTitleBarAutoHide? borderlessTitleBarAutoHide,
     DesktopCloseBehavior? desktopCloseBehavior,
     double? interfaceScale,
     double? animationSpeed,
+    AnimationChoice? animationChoice,
+    Set<MotionArea>? animationsOff,
     String? extensionVerificationBrowserMode,
     String? locale,
     String? lyricsMode,
@@ -1278,6 +1348,7 @@ class AppSettings {
     bool? lyricsRomanize,
     bool? lyricsRomanizedMainLine,
     bool? lyricsAiWordSync,
+    bool? lyricsTimeWords,
     String? lyricsTranslationSaveTo,
     bool? lyricsTranslationAutoSave,
     bool? lyricsTranslateDownloads,
@@ -1319,12 +1390,15 @@ class AppSettings {
           playbackNormalizationPreamp ?? this.playbackNormalizationPreamp,
       playbackNormalizationMode:
           playbackNormalizationMode ?? this.playbackNormalizationMode,
+      playbackNormalizationAutomatic:
+          playbackNormalizationAutomatic ?? this.playbackNormalizationAutomatic,
       playbackNormalizationBoost:
           playbackNormalizationBoost ?? this.playbackNormalizationBoost,
       playbackGain: playbackGain ?? this.playbackGain,
       confirmLoudVolume: confirmLoudVolume ?? this.confirmLoudVolume,
       loudVolumeLevel: loudVolumeLevel ?? this.loudVolumeLevel,
       pauseOnMute: pauseOnMute ?? this.pauseOnMute,
+      pauseOnSleep: pauseOnSleep ?? this.pauseOnSleep,
       headphoneResume: headphoneResume ?? this.headphoneResume,
       shuffleLibraryWhenEmpty:
           shuffleLibraryWhenEmpty ?? this.shuffleLibraryWhenEmpty,
@@ -1377,6 +1451,7 @@ class AppSettings {
       spatialAudio: spatialAudio ?? this.spatialAudio,
       windowsDolbyEngine: windowsDolbyEngine ?? this.windowsDolbyEngine,
       windowsDolbyLoudness: windowsDolbyLoudness ?? this.windowsDolbyLoudness,
+      queuePlaysFirst: queuePlaysFirst ?? this.queuePlaysFirst,
       queueNoDuplicates: queueNoDuplicates ?? this.queueNoDuplicates,
       queueLocked: queueLocked ?? this.queueLocked,
       exclusiveOutput: exclusiveOutput ?? this.exclusiveOutput,
@@ -1408,6 +1483,10 @@ class AppSettings {
           autoHideLyricsControlsWithAccessibility ??
           this.autoHideLyricsControlsWithAccessibility,
       compactPlayer: compactPlayer ?? this.compactPlayer,
+      songMixer: songMixer ?? this.songMixer,
+      songMixerModel: songMixerModel ?? this.songMixerModel,
+      songMixerSplit: songMixerSplit ?? this.songMixerSplit,
+      songMixerUpright: songMixerUpright ?? this.songMixerUpright,
       isFirstLaunch: isFirstLaunch ?? this.isFirstLaunch,
       checkForUpdates: checkForUpdates ?? this.checkForUpdates,
       updateChannel: updateChannel ?? this.updateChannel,
@@ -1427,8 +1506,9 @@ class AppSettings {
       historyFilterMode: historyFilterMode ?? this.historyFilterMode,
       historySortMode: historySortMode ?? this.historySortMode,
       libraryAlbumSortMode: libraryAlbumSortMode ?? this.libraryAlbumSortMode,
-      libraryArtistShowsSongs:
-          libraryArtistShowsSongs ?? this.libraryArtistShowsSongs,
+      libraryArtistSort: libraryArtistSort ?? this.libraryArtistSort,
+      libraryArtistAlbumSort:
+          libraryArtistAlbumSort ?? this.libraryArtistAlbumSort,
       libraryArtistGrouping:
           libraryArtistGrouping ?? this.libraryArtistGrouping,
       defaultLibraryView: defaultLibraryView ?? this.defaultLibraryView,
@@ -1478,6 +1558,7 @@ class AppSettings {
       hideStatusBar: hideStatusBar ?? this.hideStatusBar,
       seasonalDecoration: seasonalDecoration ?? this.seasonalDecoration,
       desktopSongsTable: desktopSongsTable ?? this.desktopSongsTable,
+      mornyeSongFormat: mornyeSongFormat ?? this.mornyeSongFormat,
       desktopPlayerExpanded:
           desktopPlayerExpanded ?? this.desktopPlayerExpanded,
       borderlessTitleBarAutoHide:
@@ -1485,6 +1566,8 @@ class AppSettings {
       desktopCloseBehavior: desktopCloseBehavior ?? this.desktopCloseBehavior,
       interfaceScale: interfaceScale ?? this.interfaceScale,
       animationSpeed: animationSpeed ?? this.animationSpeed,
+      animationChoice: animationChoice ?? this.animationChoice,
+      animationsOff: animationsOff ?? this.animationsOff,
       extensionVerificationBrowserMode:
           extensionVerificationBrowserMode ??
           this.extensionVerificationBrowserMode,
@@ -1568,6 +1651,7 @@ class AppSettings {
       lyricsRomanizedMainLine:
           lyricsRomanizedMainLine ?? this.lyricsRomanizedMainLine,
       lyricsAiWordSync: lyricsAiWordSync ?? this.lyricsAiWordSync,
+      lyricsTimeWords: lyricsTimeWords ?? this.lyricsTimeWords,
       lyricsTranslationSaveTo:
           lyricsTranslationSaveTo ?? this.lyricsTranslationSaveTo,
       lyricsTranslationAutoSave:

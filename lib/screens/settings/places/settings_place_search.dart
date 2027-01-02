@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/player_look_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/song_mixer_provider.dart';
 import 'package:mornye/screens/settings/places/place_geometry.dart';
 import 'package:mornye/screens/settings/places/place_parts.dart';
 import 'package:mornye/screens/settings/places/settings_place.dart';
@@ -29,6 +31,7 @@ import 'package:mornye/widgets/error_card.dart' show EmptyState;
 import 'package:mornye/widgets/motion/material_motion_route.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/settings_part_scope.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 
 /// Where a search leads: the row [target] of [part], or the part itself.
 typedef SettingsFound = ({SettingsPart part, String? target});
@@ -272,7 +275,11 @@ class _SearchPageState extends ConsumerState<_SearchPage> {
       settingsProvider.select((s) => (s.usesBuiltInPlayer, s.showsRadioTab)),
     );
     final season = ref.read(holidaySeasonProvider);
-    final of = (l10n, builtInPlayer, radio, season);
+    final classic = ref.read(
+      playerLooksProvider.select((looks) => looks.look.isClassic),
+    );
+    final songMixer = ref.read(songPartsSupportedProvider);
+    final of = (l10n, builtInPlayer, radio, season, classic, songMixer);
     if (_entries != null && _entriesOf == of) return _entries!;
     _entriesOf = of;
     return _entries = settingsPartEntries(
@@ -284,6 +291,8 @@ class _SearchPageState extends ConsumerState<_SearchPage> {
         showsRadioTab: radio,
         holidaySeason: season,
         performanceMode: ref.read(frameBoostSupportedProvider),
+        classicPlayer: classic,
+        songMixer: songMixer,
         mornye: false,
       ),
     );
@@ -447,24 +456,11 @@ class _SearchPageState extends ConsumerState<_SearchPage> {
                   left: 0,
                   right: 0,
                   top: 0,
-                  height: top + 6,
-                  child: IgnorePointer(
-                    child: FadeTransition(
-                      opacity: widget.opening.drive(const OpeningRamp(0, .6)),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            stops: [0, 1 - 14 / (top + 6), 1],
-                            colors: [
-                              surface,
-                              surface,
-                              surface.withValues(alpha: 0),
-                            ],
-                          ),
-                        ),
-                      ),
+                  height: math.max(0, top - 8),
+                  child: AbsorbPointer(
+                    child: ListTopFrost(
+                      controller: _scroll,
+                      presence: widget.opening.drive(const OpeningRamp(.4, 1)),
                     ),
                   ),
                 ),
@@ -677,7 +673,11 @@ class _FoundPartState extends State<_FoundPart>
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_entrance.isCompleted &&
-        !MaterialMotionScope.allows(context, MaterialMotionTier.mid)) {
+        !MaterialMotionScope.allows(
+          context,
+          MaterialMotionTier.mid,
+          MotionArea.pages,
+        )) {
       _entrance.value = _entrance.upperBound;
     }
   }

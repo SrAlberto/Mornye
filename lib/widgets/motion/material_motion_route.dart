@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/material_motion.dart';
+import 'package:mornye/widgets/tv/tv_room.dart';
 
 /// A Material page that draws its own entrance. Its opening and closing
 /// both follow the current preference, even if it changes on the page.
@@ -16,7 +17,8 @@ abstract class MaterialMotionRoute<T> extends PageRoute<T>
 
   /// Whether these pages slide in for [context].
   static bool slidesIn(BuildContext context) =>
-      MaterialMotionScope.of(context) == MaterialMotionTier.low &&
+      MaterialMotionScope.of(context, MotionArea.pages) ==
+          MaterialMotionTier.low &&
       !MaterialMotionScope.reduced(context);
 
   /// How far the page around [context] is open, for what it draws itself.
@@ -52,6 +54,16 @@ abstract class MaterialMotionRoute<T> extends PageRoute<T>
 
   @override
   bool get maintainState => true;
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    final page = super.buildPage(context, animation, secondaryAnimation);
+    return tvRoom(context) ? TvPageFrame(child: page) : page;
+  }
 
   // The page below moves aside only for a slide.
   @override

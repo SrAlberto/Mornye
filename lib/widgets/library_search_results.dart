@@ -13,6 +13,7 @@ import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/playback_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/screens/library_hit_page.dart';
 import 'package:mornye/screens/track_metadata_screen.dart';
 import 'package:mornye/services/library_search.dart';
@@ -58,6 +59,7 @@ class LibrarySearchResults extends ConsumerStatefulWidget {
     this.shelves = false,
     this.songList,
     this.source,
+    this.kind,
   });
 
   final String query;
@@ -66,6 +68,9 @@ class LibrarySearchResults extends ConsumerStatefulWidget {
   /// The part of the Library searched, a `LibrarySource` value: the
   /// Library's own search follows the source its lists show.
   final String? source;
+
+  /// What the search starts with, null for every kind.
+  final LibrarySearchKind? kind;
 
   /// The Library list a played song continues into, from the song on, as a
   /// tap in that list plays. Without it a song plays on its own.
@@ -86,7 +91,7 @@ class _LibrarySearchResultsState extends ConsumerState<LibrarySearchResults>
   /// The largest overview page: a shelf in the cover layout.
   static const _overviewPageLimit = 20;
 
-  LibrarySearchKind? _kind;
+  late LibrarySearchKind? _kind = widget.kind;
   late LibrarySearchQuery _query = LibrarySearchQuery(widget.query);
   int _pages = 1;
   int _playRequest = 0;
@@ -411,7 +416,7 @@ class _LibrarySearchResultsState extends ConsumerState<LibrarySearchResults>
           ].join(' · ');
     Widget fallback(BuildContext context) => ColoredBox(
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      child: Center(child: Icon(icon)),
+      child: Center(child: Icon(context.adaptiveIcon(icon))),
     );
     final song = hit.kind == LibrarySearchKind.songs;
     final key = ValueKey('${hit.kind.name}:${hit.source}:${hit.id}');
@@ -539,7 +544,7 @@ class _LibrarySearchResultsState extends ConsumerState<LibrarySearchResults>
                         ),
                   onOpenDetails: () => _open(hit),
                 )
-              : plain
+              : plain || context.isMornye
               ? const RowChevron()
               : const Icon(Icons.chevron_right),
           // Long-press selects songs for the Library batch actions; while
@@ -693,7 +698,7 @@ class _LibrarySearchResultsState extends ConsumerState<LibrarySearchResults>
                   ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 Icon(
-                  Icons.chevron_right,
+                  context.adaptiveIcon(Icons.chevron_right),
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ],
@@ -746,7 +751,7 @@ class _LibrarySearchResultsState extends ConsumerState<LibrarySearchResults>
       color: colorScheme.surfaceContainerHighest,
       child: Center(
         child: Icon(
-          icon,
+          context.adaptiveIcon(icon),
           size: size * 0.3,
           color: colorScheme.onSurfaceVariant,
         ),
@@ -805,7 +810,7 @@ class _LibrarySearchResultsState extends ConsumerState<LibrarySearchResults>
                             ),
                             padding: const EdgeInsets.all(2),
                             child: Icon(
-                              Icons.check,
+                              context.adaptiveIcon(Icons.check),
                               size: 18,
                               color: colorScheme.onPrimary,
                             ),

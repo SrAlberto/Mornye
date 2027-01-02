@@ -327,6 +327,24 @@
   "@nowPlayingVolume": {
     "description": "System volume control label in the Mornye player"
   },
+  "appearanceAnimations": "الحركات",
+  "appearanceAnimationsAutomatic": "تلقائي",
+  "appearanceAnimationsAutomaticHint": "ما يعمل بسلاسة على هذا الجهاز فقط",
+  "appearanceAnimationsAll": "الكل",
+  "appearanceAnimationsAllHint": "كل الحركات حتى على جهاز بطيء. قد تتقطع",
+  "appearanceAnimationsCustom": "مخصص",
+  "appearanceAnimationsCustomHint": "المفعّلة أدناه فقط",
+  "appearanceAnimationsReduced": "يطلب الجهاز تقليل الحركة، لذا تبقى معظم الحركات متوقفة",
+  "appearanceAnimationsPages": "الصفحات واللوحات",
+  "appearanceAnimationsPagesHint": "الفتح والإغلاق والتنقل",
+  "appearanceAnimationsPlayer": "المشغّل",
+  "appearanceAnimationsPlayerHint": "المشغّل والمشغّل المصغّر وقائمة الانتظار",
+  "appearanceAnimationsLyrics": "الكلمات",
+  "appearanceAnimationsLyricsHint": "كلمات ترتفع وأسطر تنساب",
+  "appearanceAnimationsPictures": "صور متحركة",
+  "appearanceAnimationsPicturesHint": "الرئيسية وRewind والإعدادات وافتتاح التطبيق",
+  "appearanceAnimationsDetails": "تفاصيل صغيرة",
+  "appearanceAnimationsDetailsHint": "الأزرار والقوائم والأرقام",
   "appearanceStyle": "App Style",
   "appearanceAccentRed": "أحمر (افتراضي)",
   "appearanceAccentOrange": "برتقالي",
@@ -337,8 +355,8 @@
   "appearanceAccentPink": "وردي",
   "appearanceGlassClarity": "Glass clarity",
   "appearanceGlassOutlines": "Glass outlines",
-  "appearanceGlassOutlinesSubtitle": "Show decorative edges around Mornye glass. Turning this off keeps blur and refraction.",
-  "appearanceGlassClaritySubtitle": "Adjust transparency in Mornye menus and navigation. Text contrast is preserved.",
+  "appearanceGlassOutlinesSubtitle": "Show decorative edges around the glass of the Cupertino style. Turning this off keeps blur and refraction.",
+  "appearanceGlassClaritySubtitle": "Adjust transparency in the menus and navigation of the Cupertino style. Text contrast is preserved.",
   "appearanceGlassTinted": "ملوّن",
   "appearanceGlassClear": "محو",
   "appearanceGlassClearPerformance": "Very clear glass may use more power and feel less smooth on older devices. Lower clarity if needed.",
@@ -7040,10 +7058,6 @@
   "@nowPlayingSearchLyricsOnline": {
     "description": "Button in the player's empty lyrics state that looks up lyrics from the enabled lyrics providers"
   },
-  "nowPlayingNoLyricsOnline": "No lyrics found online",
-  "@nowPlayingNoLyricsOnline": {
-    "description": "Empty state after an online lyrics search for the playing track found nothing"
-  },
   "nowPlayingTranslateLyrics": "Translate Lyrics",
   "@nowPlayingTranslateLyrics": {
     "description": "Player lyrics menu action that translates the current lyrics with the user's AI provider"
@@ -8101,7 +8115,7 @@
   "@playerCoverStyleFullScreen": {
     "description": "Cover art style: artwork fills the top of the player"
   },
-  "playerCoverStyleFullScreenDescription": "Artwork fills the top of the player and fades into a blur. Motion artwork is always full screen in Mornye",
+  "playerCoverStyleFullScreenDescription": "Artwork fills the top of the player and fades into a blur. Motion artwork is always full screen in the Cupertino style",
   "@playerCoverStyleFullScreenDescription": {
     "description": "Subtitle of the full screen cover art style"
   },
@@ -8464,6 +8478,10 @@
       }
     }
   },
+  "listeningStatsHours": "{hours} س",
+  "listeningStatsAverage": "متوسط",
+  "listeningStatsOthers": "آخرون",
+  "listeningStatsMostlySong": "غالبًا {title}",
   "listeningStatsPreviousYear": "Previous year",
   "listeningStatsNextYear": "Next year",
   "listeningStatsActivity": "Recent listening days · minutes",
@@ -8936,7 +8954,7 @@
   "lyricsTextPreview": "Follow every line of your favorite song",
   "lyricsBlur": "Lyrics blur",
   "@lyricsBlur": {
-    "description": "Mornye setting: how strongly lyric lines around the current one are blurred"
+    "description": "Cupertino setting: how strongly lyric lines around the current one are blurred"
   },
   "lyricsBlurSubtitle": "How much the lines around the current one soften",
   "lyricsBlurOff": "Off",

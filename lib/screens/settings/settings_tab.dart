@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' show min;
+import 'dart:math' show max, min;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/constants/app_info.dart';
@@ -12,6 +13,7 @@ import 'package:mornye/providers/lyrics_translation_provider.dart'
 import 'package:mornye/providers/profile_overview_provider.dart'
     show ProfileTraitFact, profileTraitsProvider;
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/song_mixer_provider.dart';
 import 'package:mornye/providers/user_profile_provider.dart';
 import 'package:mornye/screens/settings/profile_settings_page.dart';
 import 'package:mornye/screens/settings/profile_share_screen.dart'
@@ -40,6 +42,8 @@ import 'package:mornye/screens/settings/places/place_parts.dart'
     show settingsLinkInUseProvider;
 import 'package:mornye/screens/settings/places/settings_places_root.dart';
 import 'package:mornye/screens/settings/playback_settings_page.dart';
+import 'package:mornye/screens/repo_tab.dart';
+import 'package:mornye/screens/settings/tv_idle_settings_page.dart';
 import 'package:mornye/utils/settings_search_catalog.dart';
 import 'package:mornye/services/app_remote_config_service.dart';
 import 'package:mornye/services/cache_overview.dart';
@@ -61,8 +65,15 @@ import 'package:mornye/widgets/beta_badge.dart';
 import 'package:mornye/widgets/desktop/desktop_top_row.dart';
 import 'package:mornye/widgets/mornye_page_sheet.dart';
 import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/settings_part_scope.dart';
 import 'package:mornye/widgets/profile_avatar.dart';
 import 'package:mornye/widgets/track_card.dart';
+import 'package:mornye/widgets/tv/tv_cells.dart';
+import 'package:mornye/widgets/tv/tv_room.dart';
+import 'package:mornye/widgets/tv/tv_room_shell.dart';
+import 'package:mornye/widgets/tv_focus_traversal.dart';
+
+part 'settings_tab_tv.dart';
 
 /// Names a Settings page, so the open one stays open when the list changes.
 enum _Page {
@@ -82,6 +93,7 @@ enum _Page {
   app,
   outside,
   lockPlayer,
+  tvIdle,
   keyboard,
   cache,
   backup,
@@ -176,6 +188,9 @@ class SettingsTab extends ConsumerStatefulWidget {
   /// beside the selected page.
   static const double listDetailMinWidth = 720;
 
+  /// The least size of a tablet's sheet with the same two panes.
+  static const Size sheetPanesMinSize = Size(640, 480);
+
   @override
   ConsumerState<SettingsTab> createState() => _SettingsTabState();
 }
@@ -189,6 +204,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
   bool? _cachedLinkListed;
   bool? _cachedMornye;
   bool? _cachedHolidaySeason;
+  bool? _cachedSongMixer;
   List<_Group>? _cachedGroups;
   final _query = ValueNotifier('');
   late final AppRemoteConfigService _remoteConfigService =
@@ -215,6 +231,19 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
   /// A computer shows the categories beside the open page once the window
   /// has room for both.
   bool get _supportsListDetail => !widget.asPage && isDesktopPlatform;
+
+  /// Whether Mornye's sheet is wide enough for the categories beside the open
+  /// page, as on a tablet. Not measured from the room the keyboard leaves.
+  bool _sheetPanes(BuildContext context) {
+    if (isDesktopPlatform || isAndroidTv) return false;
+    if (MornyePageSheetScope.maybeOf(context) == null) return false;
+    final size = MediaQuery.sizeOf(context);
+    const least = SettingsTab.sheetPanesMinSize;
+    return size.width >= least.width && size.height >= least.height;
+  }
+
+  /// Scrolls the page beside the categories, whose top moves the sheet too.
+  ScrollController? _detailScroll;
 
   @override
   void didChangeDependencies() {
@@ -252,6 +281,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
   void dispose() {
     _measuring?.cancel();
     ShellNavigationService.unregisterSettingsDetailNavigator(this);
+    _detailScroll?.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
     _query.dispose();
@@ -271,12 +301,14 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     // Search leaves out the rows only the other style shows.
     final mornye = context.isMornye;
     final holidaySeason = ref.read(holidaySeasonProvider);
+    final songMixer = ref.read(songPartsSupportedProvider);
     if (identical(_cachedLocalizations, l10n) &&
         _cachedBuiltInPlayer == builtInPlayer &&
         _cachedShowsRadioTab == settings.showsRadioTab &&
         _cachedLinkListed == linkListed &&
         _cachedMornye == mornye &&
         _cachedHolidaySeason == holidaySeason &&
+        _cachedSongMixer == songMixer &&
         _cachedGroups != null) {
       return _cachedGroups!;
     }
@@ -290,6 +322,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       showsRadioTab: settings.showsRadioTab,
       holidaySeason: holidaySeason,
       performanceMode: ref.read(frameBoostSupportedProvider),
+      songMixer: songMixer,
       mornye: mornye,
     );
     final donate = _Destination(
@@ -516,6 +549,16 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             pageBuilder: () => const LockPlayerSettingsPage(),
           )
         : null;
+    final tvIdle = builtInPlayer && tvRoom(context)
+        ? _Destination(
+            id: _Page.tvIdle,
+            icon: Icons.bedtime_outlined,
+            iconColor: Colors.indigo,
+            title: l10n.lockPlayerIdleTitle,
+            subtitle: '',
+            pageBuilder: () => const TvIdleSettingsPage(),
+          )
+        : null;
     final keyboard = isDesktopPlatform
         ? _Destination(
             id: _Page.keyboard,
@@ -579,7 +622,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         sources,
         _Group([appearance, playback]),
       ],
-      _Group([app, ?outside, ?lockPlayer, ?keyboard, cache, backup]),
+      _Group([app, ?outside, ?lockPlayer, ?tvIdle, ?keyboard, cache, backup]),
       // Support sits with the pages about the app, after the settings.
       _Group([logs, donate, about]),
     ];
@@ -608,6 +651,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     _cachedLinkListed = linkListed;
     _cachedMornye = mornye;
     _cachedHolidaySeason = holidaySeason;
+    _cachedSongMixer = songMixer;
     _cachedGroups = groups;
     return groups;
   }
@@ -749,11 +793,14 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     );
     ref.watch(settingsProvider.select((s) => s.showsRadioTab));
     ref.watch(holidaySeasonProvider);
+    ref.watch(songPartsSupportedProvider);
     if (!Platform.isAndroid && !builtInPlayer) {
       ref.watch(settingsLinkInUseProvider);
     }
+    if (!widget.asPage && tvRoom(context)) return _buildTv(context);
     // Settings keeps the desktop scrollbar: without a wheel, a mouse has no
     // other way to reach the lower categories and rows.
+    if (_sheetPanes(context)) return _buildSheetPanes(context);
     if (!_supportsListDetail) return _buildList(context);
     Widget? wide;
     return LayoutBuilder(
@@ -764,6 +811,51 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         // Not cached: the list reads strings and insets from this context.
         return _buildList(context);
       },
+    );
+  }
+
+  Widget _buildTv(BuildContext context) {
+    final l10n = context.l10n;
+    final profile = ref.watch(userProfileProvider).value;
+    final name = profile?.name ?? '';
+    final store = ref.watch(
+      settingsProvider.select((s) => s.showExtensionStore),
+    );
+    return _TvSettings(
+      first: _Page.appearance,
+      categories: [
+        (
+          id: 'profile',
+          title: name.isEmpty ? l10n.profileSetUp : name,
+          leading: (_) => ProfileAvatar(
+            name: name,
+            photoPath: profile?.photoPath,
+            size: 28,
+          ),
+          page: () => profile == null
+              ? const SizedBox.shrink()
+              : ProfileSettingsPage(profile: profile),
+        ),
+        for (final group in _groups(context))
+          for (final destination in group.destinations) ...[
+            (
+              id: destination.id,
+              title: destination.title,
+              leading: (color) =>
+                  AppIcon(destination.icon, size: 24, color: color),
+              page: destination.pageBuilder,
+            ),
+            // The rail has no place for it.
+            if (store && destination.id == _Page.extensions)
+              (
+                id: 'store',
+                title: l10n.navStore,
+                leading: (color) =>
+                    AppIcon(Icons.store_outlined, size: 24, color: color),
+                page: () => const RepoTab(),
+              ),
+          ],
+      ],
     );
   }
 
@@ -911,8 +1003,110 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     );
   }
 
+  /// A tablet's sheet: the categories stay beside the open page, whose own
+  /// links open next to them.
+  Widget _buildSheetPanes(BuildContext context) {
+    _detailScroll ??= MornyePageSheetScope.maybeOf(
+      context,
+    )!.newScrollController();
+    return MornyeSettingsTheme(
+      child: Builder(
+        builder: (context) {
+          final media = MediaQuery.of(context);
+          final size = media.size;
+          final listWidth = (size.width * 0.34).clamp(232.0, 320.0);
+          // Pages measure their pane, not the sheet.
+          Widget pane({
+            required bool list,
+            required double width,
+            required Widget child,
+          }) => MediaQuery(
+            data: media.copyWith(size: Size(width, size.height)),
+            child: MornyePageSheetPane(list: list, child: child),
+          );
+          return Stack(
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    key: const ValueKey('settings-category-list'),
+                    width: listWidth,
+                    child: pane(
+                      list: true,
+                      width: listWidth,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: ValueListenableBuilder(
+                          valueListenable: _query,
+                          builder: (context, value, _) =>
+                              _buildCategoryList(context, value),
+                        ),
+                      ),
+                    ),
+                  ),
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 0.5,
+                    color: MornyeTheme.metadataDividerColor(context),
+                  ),
+                  Expanded(
+                    child: pane(
+                      list: false,
+                      width: size.width - listWidth - 1,
+                      child: ClipRect(
+                        child: Semantics(
+                          container: true,
+                          // Back closes the pages opened here first.
+                          child: NavigatorPopHandler<Object?>(
+                            key: ObjectKey(_detailNavigatorKey),
+                            onPopWithResult: (_) =>
+                                _detailNavigatorKey.currentState?.maybePop(),
+                            child: HeroControllerScope.none(
+                              child: Navigator(
+                                key: _detailNavigatorKey,
+                                onGenerateInitialRoutes: (_, _) => [
+                                  PageRouteBuilder<void>(
+                                    transitionDuration: Duration.zero,
+                                    reverseTransitionDuration: Duration.zero,
+                                    pageBuilder: (_, _, _) =>
+                                        PrimaryScrollController(
+                                          controller: _detailScroll!,
+                                          child: _detailPage(),
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const PositionedDirectional(
+                top: 0,
+                end: 0,
+                child: MornyePageSheetClose(),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildCategoryList(BuildContext context, String value) {
     final theme = Theme.of(context);
+    final sheet = MornyePageSheetPane.maybeOf(context) != null;
+    final shade = theme.brightness == Brightness.dark ? 300 : 800;
+    Widget symbol(IconData icon, MaterialColor color) => sheet
+        ? SizedBox(
+            width: 28,
+            child: Center(child: AppIcon(icon, size: 22, color: color[shade])),
+          )
+        : _CategoryIcon(icon: icon, color: color);
     final query = SettingsSearchQuery(value);
     final groups = _groups(context);
     final destinations = [for (final group in groups) ...group.destinations];
@@ -921,10 +1115,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       final index = destinations.indexOf(destination);
       return _CategoryRow(
         key: ValueKey('settings-category:${destination.title}'),
-        leading: _CategoryIcon(
-          icon: destination.icon,
-          color: destination.iconColor,
-        ),
+        leading: symbol(destination.icon, destination.iconColor),
         title: destination.title,
         selected: index == _selected,
         onTap: () => _select(index),
@@ -933,7 +1124,9 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
     final children = <Widget>[
       Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        padding: sheet
+            ? const EdgeInsets.fromLTRB(6, 4, 6, 12)
+            : const EdgeInsets.symmetric(vertical: 12),
         child: AppSearchField(
           controller: _searchController,
           focusNode: _searchFocusNode,
@@ -954,13 +1147,28 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               context,
               _profileTraits(ref, settled: settled),
             );
+            final avatar = ProfileAvatar(
+              name: profile?.name ?? '',
+              photoPath: profile?.photoPath,
+              size: sheet
+                  ? 44
+                  : MornyeSettingsTheme.desktopList(context)
+                  ? 28
+                  : 36,
+            );
             return _CategoryRow(
               key: const ValueKey('settings-category:profile'),
-              leading: ProfileAvatar(
-                name: profile?.name ?? '',
-                photoPath: profile?.photoPath,
-                size: MornyeSettingsTheme.desktopList(context) ? 28 : 36,
-              ),
+              // Without a photo its disc is the sheet's own color.
+              leading: sheet
+                  ? Theme(
+                      data: theme.copyWith(
+                        colorScheme: theme.colorScheme.copyWith(
+                          primaryContainer: theme.colorScheme.surfaceContainer,
+                        ),
+                      ),
+                      child: avatar,
+                    )
+                  : avatar,
               title: named ? profile!.name : context.l10n.profileSetUp,
               subtitle: traits ?? context.l10n.profileEdit,
               selected: _selected == _profileSelection,
@@ -1006,10 +1214,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             key: ValueKey(
               'settings-search:${result.destination.title}:${entry.title}',
             ),
-            leading: _CategoryIcon(
-              icon: entry.icon,
-              color: result.destination.iconColor,
-            ),
+            leading: symbol(entry.icon, result.destination.iconColor),
             title: entry.title,
             subtitle: result.destination.title,
             selected: false,
@@ -1019,6 +1224,22 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       }
     }
 
+    if (sheet) {
+      return CustomScrollView(
+        slivers: [
+          AppSliverHeader.page(title: context.l10n.settingsTitle),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              10,
+              0,
+              10,
+              16 + MediaQuery.paddingOf(context).bottom,
+            ),
+            sliver: SliverList.list(children: children),
+          ),
+        ],
+      );
+    }
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
       children: children,
@@ -1292,8 +1513,76 @@ class _CategoryRow extends StatelessWidget {
   final bool selected;
   final VoidCallback? onTap;
 
+  /// A tablet's row, as in the app's own tablet sidebar.
+  Widget _touch(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radius = BorderRadius.circular(22);
+    final fill = scheme.onSurface.withValues(
+      alpha: scheme.brightness == Brightness.dark ? 0.12 : 0.08,
+    );
+    final subtitle = this.subtitle;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: InkWell(
+        borderRadius: radius,
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: fill.withValues(alpha: fill.a * 0.6),
+        hoverColor: Colors.transparent,
+        onTap: onTap,
+        child: Ink(
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            color: selected ? fill : null,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  leading,
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            fontSize: 16,
+                            height: 1.2,
+                            fontWeight: selected ? FontWeight.w600 : null,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (subtitle != null)
+                          Text(
+                            subtitle,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (MornyePageSheetPane.maybeOf(context) != null) return _touch(context);
     // A computer's row is the app sidebar's: 13 pt in a 30 pt row.
     final desktop = MornyeSettingsTheme.desktopList(context);
     final colorScheme = Theme.of(context).colorScheme;

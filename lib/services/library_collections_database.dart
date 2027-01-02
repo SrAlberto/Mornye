@@ -15,6 +15,7 @@ import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/collection_track_batch.dart';
 import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 import 'package:mornye/services/sqlite_native_snapshot.dart';
+import 'package:mornye/utils/isrc_utils.dart';
 import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('LibraryCollectionsDb');
@@ -786,6 +787,23 @@ class LibraryCollectionsDatabase {
   // Media browsers read bounded lists straight from SQLite: the snapshot's
   // native job needs the backend channel an Activity registers.
 
+  /// Whether a song kept in Loved, a playlist or the wishlist names [text].
+  Future<bool> mentions(String text) async {
+    final db = await database;
+    for (final table in const [
+      _tableLoved,
+      _tablePlaylistTracks,
+      _tableWishlist,
+    ]) {
+      final rows = await db.rawQuery(
+        'SELECT 1 FROM $table WHERE instr(track_json, ?) > 0 LIMIT 1',
+        [text],
+      );
+      if (rows.isNotEmpty) return true;
+    }
+    return false;
+  }
+
   /// Loved songs, the most recently loved first.
   Future<List<Track>> loadLovedTracks({int limit = 500}) async => _decodeTracks(
     await (await database).rawQuery(
@@ -795,11 +813,43 @@ class LibraryCollectionsDatabase {
     ),
   );
 
-  Future<bool> containsLovedTrack(String trackKey) async =>
-      (await (await database).rawQuery(
-        'SELECT 1 FROM $_tableLoved WHERE track_key = ? LIMIT 1',
-        [trackKey],
-      )).isNotEmpty;
+  /// Every key [track] is loved under, as [LibraryCollectionsState] finds
+  /// them, reading only the songs that share its key, ISRC or title.
+  Future<Set<String>> lovedKeysOf(Track track) async =>
+      readLovedKeysOf(await database, track);
+
+  @visibleForTesting
+  static Future<Set<String>> readLovedKeysOf(
+    DatabaseExecutor db,
+    Track track,
+  ) async {
+    final title = jsonEncode(track.name.trim());
+    // SQLite folds the case of A to Z only.
+    final folds = title.codeUnits.every((unit) => unit < 0x80);
+    final rows = await db.rawQuery(
+      'SELECT track_key, track_json FROM $_tableLoved'
+      '${folds ? ' WHERE track_key IN (?, ?) '
+                'OR instr(lower(track_json), lower(?)) > 0' : ''}',
+      [
+        if (folds) ...[
+          trackCollectionKey(track),
+          'isrc:${normalizeIsrc(track.isrc)}',
+          title.substring(1, title.length - 1),
+        ],
+      ],
+    );
+    return LibraryCollectionsState(
+      loved: [
+        for (final row in rows)
+          if (_decodeTrack(row['track_json']) case final loved?)
+            CollectionTrackEntry(
+              key: row['track_key']! as String,
+              track: loved,
+              addedAt: DateTime(0),
+            ),
+      ],
+    ).lovedKeysOf(track);
+  }
 
   /// Playlists, the newest first, with their song count and the artwork URL
   /// of their first song.

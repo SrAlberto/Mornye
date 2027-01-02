@@ -114,7 +114,7 @@ void main() {
   test('43k SAF tracks migrate with bounded reads and write batches', () async {
     final db = _LargeLibrary();
     await backfillPathKeys(db, 'library', 'library_path_keys');
-    final newKeysPerTrack = buildPathMatchKeys(_path(_id(0))).length - 1;
+    final newKeysPerTrack = buildStoredPathKeys(_path(_id(0))).length;
     expect(db.readCount, _LargeLibrary.count);
     expect(db.migrated.length, _LargeLibrary.count);
     expect(db.insertCount, _LargeLibrary.count * newKeysPerTrack);
@@ -127,7 +127,9 @@ void main() {
       addTearDown(db.close);
       await db.execute(
         'CREATE TABLE $table(id TEXT PRIMARY KEY, file_path TEXT, album_key TEXT, '
-        'album_name_norm TEXT, match_key TEXT, track_name_norm TEXT)',
+        'album_name_norm TEXT, match_key TEXT, track_name_norm TEXT, '
+        'audio_metadata_scan_version INTEGER, network_file_version TEXT, '
+        'artist_name TEXT, album_artist TEXT, track_name TEXT, album_name TEXT)',
       );
       final keys = '${table}_path_keys';
       await createPathKeyTable(db, keys);
@@ -158,7 +160,11 @@ void main() {
         await db.execute(
           'CREATE TABLE $table(id TEXT PRIMARY KEY, file_path TEXT)',
         );
-        await createPathKeyTable(db, '${table}_path_keys');
+        // The table of the versions that need this.
+        await db.execute(
+          'CREATE TABLE ${table}_path_keys(item_id TEXT NOT NULL, '
+          'path_key TEXT NOT NULL, PRIMARY KEY(item_id, path_key))',
+        );
         // Cross a page boundary, include an empty id, and a row with no path.
         await db.execute('''
           WITH RECURSIVE tracks(n) AS (
@@ -195,10 +201,10 @@ void main() {
             where: 'item_id = ?',
             whereArgs: [row['id']],
           );
-          expect(
-            keys.map((key) => key['path_key']).toSet(),
-            buildPathMatchKeys(row['file_path'] as String?),
-          );
+          expect(keys.map((key) => key['path_key']).toSet(), {
+            ...buildStoredPathKeys(row['file_path'] as String?),
+            ?row['file_path'],
+          });
         }
         for (final key in original) {
           expect(

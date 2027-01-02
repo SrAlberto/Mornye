@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -11,9 +12,28 @@ import 'package:mornye/widgets/lock_player/lock_player_cover.dart';
 import 'package:mornye/widgets/lock_player/lock_player_layout.dart';
 import 'package:mornye/widgets/lock_player/lock_player_scene.dart';
 
-/// What the page asks of the player. [value] is milliseconds for a seek, and
-/// -1 or 1 for a skip to the song beside this one.
-enum LockPlayerCommand { toggle, next, previous, skip, seek, favorite }
+/// What the page asks of the player. [value] is milliseconds for a seek, how
+/// many songs a skip goes on or back, 1 or 0 for shuffle and the place of the
+/// mode for repeat.
+enum LockPlayerCommand {
+  toggle,
+  next,
+  previous,
+  skip,
+  seek,
+  favorite,
+  shuffle,
+  repeat,
+}
+
+/// A known skip includes the destination displayed to the user. Until the
+/// player answers, a second press cannot rely on its current queue index.
+typedef LockPlayerAction =
+    void Function(
+      LockPlayerCommand command, [
+      int value,
+      LockPlayerState? target,
+    ]);
 
 /// The words a screen reader says for the page.
 @immutable
@@ -28,6 +48,7 @@ class LockPlayerLabels {
     this.unfavorite = 'Remove from favorites',
     this.unlock = 'Unlock',
     this.position = 'Position',
+    this.swipeUp = '',
   });
 
   final String previous;
@@ -39,6 +60,9 @@ class LockPlayerLabels {
   final String unfavorite;
   final String unlock;
   final String position;
+
+  /// What the page in the Mornye style writes at its end.
+  final String swipeUp;
 }
 
 /// The lock screen player: the time, the song and its controls on a page in
@@ -49,11 +73,12 @@ class LockPlayerView extends StatefulWidget {
     super.key,
     required this.state,
     required this.style,
+    this.mornye = false,
     this.lyrics = LockPlayerLyrics.none,
     this.light = false,
     this.awake = true,
     this.leftAlone = false,
-    this.still = false,
+    this.picture = false,
     this.calm = false,
     this.swipeSkips = true,
     this.film,
@@ -63,10 +88,14 @@ class LockPlayerView extends StatefulWidget {
     this.onCommand,
     this.onUnlock,
     this.onAside,
+    this.onCustomize,
   });
 
   final LockPlayerState state;
   final LockPlayerStyle style;
+
+  /// The page in the Mornye style, of glass, instead of the Material one.
+  final bool mornye;
   final LockPlayerLyrics lyrics;
   final bool light;
 
@@ -76,8 +105,9 @@ class LockPlayerView extends StatefulWidget {
   /// The page of a computer nobody uses, without buttons.
   final bool leftAlone;
 
-  /// A picture of the page, for Settings.
-  final bool still;
+  /// A picture of the page, which takes no touches. Where tickers rest it
+  /// stands still.
+  final bool picture;
 
   /// Leaves out the motion that never ends.
   final bool calm;
@@ -91,7 +121,7 @@ class LockPlayerView extends StatefulWidget {
   final String Function(DateTime day)? date;
   final DateTime Function() clock;
   final LockPlayerLabels labels;
-  final void Function(LockPlayerCommand command, [int value])? onCommand;
+  final LockPlayerAction? onCommand;
 
   /// The page was pushed up. It stays away until [LockPlayerViewState.settle].
   final VoidCallback? onUnlock;
@@ -99,12 +129,16 @@ class LockPlayerView extends StatefulWidget {
   /// The page was pulled down, out of the way of what is under it.
   final VoidCallback? onAside;
 
+  /// The page was held.
+  final VoidCallback? onCustomize;
+
   @override
   State<LockPlayerView> createState() => LockPlayerViewState();
 }
 
 typedef _Touch = ({
   Offset start,
+  double shift,
   Offset last,
   Offset speed,
   Duration at,
@@ -114,13 +148,22 @@ typedef _Touch = ({
 
 class LockPlayerViewState extends State<LockPlayerView>
     with SingleTickerProviderStateMixin {
-  final _scene = LockPlayerScene();
+  late LockPlayerScene _scene;
+  @visibleForTesting
+  LockPlayerScene get debugScene => _scene;
+
+  // The painters listen to the scene directly. A position report should
+  // not replace them or reconnect their listeners.
+  late List<Widget> _belowFilm;
+  late List<Widget> _aboveFilm;
+
   late final Ticker _ticker;
   late final DecorativeFrameTicker _slow;
   Duration? _last;
   Timer? _minute;
   Timer? _progress;
   Timer? _leaving;
+  Timer? _hold;
 
   /// The song the page went to by itself, until the player plays it.
   String? _ahead;
@@ -131,9 +174,13 @@ class LockPlayerViewState extends State<LockPlayerView>
   Size? _page;
   EdgeInsets _padding = EdgeInsets.zero;
   double _text = 1;
-  LockPlayerStyle? _shown;
 
-  final _covers = <String, ({LockCover cover, int side, bool light})>{};
+  /// The look on the page, which moves what a screen reader finds.
+  final _look = ValueNotifier<LockPlayerStyle?>(null);
+  LockPlayerStyle? get _shown => _look.value;
+
+  final _covers =
+      <String, ({LockCover cover, int side, bool light, bool mornye})>{};
   final _unreadable = <String>{};
   bool _readingCovers = false;
 
@@ -148,66 +195,113 @@ class LockPlayerViewState extends State<LockPlayerView>
   ));
 
   int get _now => widget.clock().millisecondsSinceEpoch;
+  bool _visible = true;
+  bool get _active => _visible && widget.awake;
+  bool get _rests => widget.picture && !_visible;
 
   @override
   void initState() {
     super.initState();
     _ticker = createTicker(_tick);
     _slow = DecorativeFrameTicker(_slowTick);
-    _scene
-      ..holdsStill = widget.still
-      ..calm = widget.calm
-      ..setLight(widget.light)
-      ..setState(_state)
-      ..setLyrics(widget.lyrics, on: false);
-    if (widget.still) return;
+    _scene = _newScene();
+    if (widget.picture) return;
     _scene.sleep();
     if (widget.awake) _scene.wake();
+  }
+
+  LockPlayerScene _newScene() {
+    final scene = widget.mornye ? LockPlayerScene.mornye() : LockPlayerScene();
+    _belowFilm = scene.under.map(_layer).toList();
+    _aboveFilm = scene.over.map(_layer).toList();
+    return scene
+      ..holdsStill = _rests
+      ..calm = widget.calm
+      ..hint = widget.onUnlock == null ? '' : widget.labels.swipeUp
+      ..onChange = _drive
+      ..setLight(widget.light)
+      ..setState(_state, seconds: _seconds)
+      ..setLyrics(widget.lyrics, on: false);
+  }
+
+  /// The page in the other style, as it stands.
+  void _changeScene() {
+    _endTouch();
+    final old = _scene;
+    _scene = _newScene();
+    _readMedia();
+    _setTime();
+    if (!widget.awake) _scene.sleep();
+    if (_shown != null) _setStyle(jump: true);
+    // The layers on the page still listen to the old one until they are built.
+    SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final media = MediaQuery.of(context);
-    _scene.reduced = media.disableAnimations;
+    _visible = TickerMode.valuesOf(context).enabled;
+    if (!_visible) _endTouch();
+    _scene.holdsStill = _rests;
+    _readMedia();
     _setTime();
+    _drive();
+  }
+
+  void _readMedia() {
+    final media = MediaQuery.of(context);
+    _scene
+      ..reduced = media.disableAnimations || media.reduceMotion
+      ..pixelRatio = media.devicePixelRatio;
   }
 
   @override
   void didUpdateWidget(LockPlayerView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget;
+    if (old.mornye != widget.mornye) _changeScene();
     _scene
-      ..holdsStill = widget.still
       ..calm = widget.calm
+      ..hint = widget.onUnlock == null ? '' : widget.labels.swipeUp
       ..setLight(widget.light);
+    if (old.calm != widget.calm) {
+      _scene.markAll();
+    } else if ((old.onUnlock == null) != (widget.onUnlock == null) ||
+        old.labels.swipeUp != widget.labels.swipeUp) {
+      _scene.buttons.mark();
+    }
+    var covers = old.light != widget.light;
     if (old.state != widget.state) {
       final ahead = _ahead;
       if (ahead == null || widget.state.song?.id == ahead) {
         _ahead = null;
         _state = widget.state;
-        _scene.setState(_state);
+        covers = _scene.setState(_state, seconds: _seconds) || covers;
       }
     }
     if (old.lyrics != widget.lyrics) {
-      _scene
-        ..step(0, _seconds)
-        ..setLyrics(widget.lyrics, on: _shown == LockPlayerStyle.lyrics);
+      _scene.setLyrics(
+        widget.lyrics,
+        on: _shown == LockPlayerStyle.lyrics,
+        seconds: _seconds,
+      );
     }
     if (old.style != widget.style) _wantsLyrics = null;
     if (old.awake != widget.awake) {
       _endTouch();
+      _leaving?.cancel();
       if (widget.awake) {
         _setTime();
         _scene.wake();
       } else {
+        _minute?.cancel();
         _wantsLyrics = null;
         _scene.sleep();
       }
     }
     if (old.date != widget.date) _setTime();
     _setStyle();
-    unawaited(_readCovers());
+    if (covers) unawaited(_readCovers());
     _drive();
   }
 
@@ -219,18 +313,20 @@ class LockPlayerViewState extends State<LockPlayerView>
     _progress?.cancel();
     _leaving?.cancel();
     _late?.cancel();
+    _hold?.cancel();
     _scene.dispose();
-    for (final (:cover, side: _, light: _) in _covers.values) {
-      cover.dispose();
+    for (final known in _covers.values) {
+      known.cover.dispose();
     }
     _over.dispose();
+    _look.dispose();
     super.dispose();
   }
 
   /// Brings the page back after an unlock that was given up.
   void settle() {
-    _scene.rise.target = 0;
-    _scene.fall.target = 0;
+    _leaving?.cancel();
+    _scene.releasePull();
     _drive();
   }
 
@@ -243,12 +339,12 @@ class LockPlayerViewState extends State<LockPlayerView>
     final whole = MediaQuery.maybeAlwaysUse24HourFormatOf(context) ?? true;
     final hour = whole ? now.hour : (now.hour + 11) % 12 + 1;
     _scene.setTime(
-      hour.toString().padLeft(2, '0'),
+      hour.toString().padLeft(whole ? 2 : 1, '0'),
       now.minute.toString().padLeft(2, '0'),
       widget.date?.call(now) ?? '',
     );
     _minute?.cancel();
-    if (widget.still) return;
+    if (!_active) return;
     _minute = Timer(
       Duration(milliseconds: 60020 - now.second * 1000 - now.millisecond),
       () {
@@ -258,14 +354,13 @@ class LockPlayerViewState extends State<LockPlayerView>
     );
   }
 
-  bool get _flows =>
-      _state.playing && widget.awake && !widget.still && !_scene.reduced;
+  bool get _flows => _state.playing && _active && !_scene.reduced;
 
   /// Runs at the display's pace while something moves, slower for the wave,
   /// and four times a second when only the song goes on.
   void _drive() {
     if (!mounted) return;
-    final moves = !widget.still && _scene.moves;
+    final moves = _active && _scene.moves;
     if (moves && !_ticker.isActive) {
       _last = null;
       _slow.stop();
@@ -282,11 +377,7 @@ class LockPlayerViewState extends State<LockPlayerView>
     } else {
       _slow.stop();
     }
-    if (_state.playing &&
-        widget.awake &&
-        !widget.still &&
-        !_ticker.isActive &&
-        !_slow.isActive) {
+    if (_state.playing && _active && !_ticker.isActive && !_slow.isActive) {
       _progress ??= Timer.periodic(
         const Duration(milliseconds: 250),
         (_) => _scene.step(0, _seconds),
@@ -318,10 +409,9 @@ class LockPlayerViewState extends State<LockPlayerView>
   }
 
   void _report() {
-    final picture = _scene.pictureCover;
     final over = (
       film: widget.film != null && _scene.pictureRests,
-      darkIcons: picture == null ? widget.light : picture.brightTop,
+      darkIcons: _scene.darkIcons,
     );
     if (_over.value != over) _over.value = over;
   }
@@ -345,17 +435,17 @@ class LockPlayerViewState extends State<LockPlayerView>
         : widget.style;
     if (style == _shown && !jump) return;
     final first = _shown == null;
-    _shown = style;
+    _look.value = style;
     _scene
       ..setLayout(
-        LockPlayerLayout.of(
+        _scene.layoutOf(
           page: page,
           style: style,
           padding: _padding,
           text: _text,
           leftAlone: widget.leftAlone,
         ),
-        jump: jump || first || widget.still,
+        jump: jump || first || _rests,
       )
       ..lyricsOn = sings;
     if (first || jump) _scene.step(0, _seconds);
@@ -375,9 +465,12 @@ class LockPlayerViewState extends State<LockPlayerView>
   int get _coverSide {
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2;
     final layout = _scene.layout!;
-    final cover = layout.cover.longestSide * layout.scale * dpr;
-    // What the time shows of it is always large.
-    return cover.clamp(widget.still ? 256 : 512, 1400).ceil();
+    final cover = _scene.coverLength(layout) * layout.scale * dpr;
+    // What the time shows of it is always large. A picture of the page is at
+    // most two thirds of it.
+    return (widget.picture ? (cover * .67).clamp(384, 1400) : cover)
+        .clamp(widget.picture ? 384 : 512, 1400)
+        .ceil();
   }
 
   /// Reads the covers that are missing, one after the other.
@@ -393,21 +486,34 @@ class LockPlayerViewState extends State<LockPlayerView>
               (file) => switch (_covers[file]) {
                 null => !_unreadable.contains(file),
                 final known =>
-                  known.light != widget.light || known.side < side * .8,
+                  known.mornye != widget.mornye ||
+                      !known.mornye && known.light != widget.light ||
+                      known.side < side * .8,
               },
             )
             .firstOrNull;
         _give(wanted);
         if (file == null) return;
         final light = widget.light;
-        final cover = await LockCover.read(file, side: side, light: light);
+        final mornye = widget.mornye;
+        final cover = await LockCover.read(
+          file,
+          side: side,
+          light: light,
+          mornye: mornye,
+        );
         if (cover == null) {
           _unreadable.add(file);
           continue;
         }
         if (!mounted) return cover.dispose();
         final old = _covers[file];
-        _covers[file] = (cover: cover, side: side, light: light);
+        _covers[file] = (
+          cover: cover,
+          side: side,
+          light: light,
+          mornye: mornye,
+        );
         _give(_scene.coverFiles.toList());
         old?.cover.dispose();
       }
@@ -418,7 +524,11 @@ class LockPlayerViewState extends State<LockPlayerView>
 
   void _give(List<String> wanted) {
     _scene.setCovers({
-      for (final MapEntry(:key, :value) in _covers.entries) key: value.cover,
+      for (final file in wanted)
+        if (_unreadable.contains(file)) file: null,
+      for (final MapEntry(:key, :value) in _covers.entries)
+        // A cover read for the other style is on its way in this one.
+        if (value.mornye == widget.mornye) key: value.cover,
     });
     _covers.removeWhere((file, known) {
       if (wanted.contains(file)) return false;
@@ -432,14 +542,29 @@ class LockPlayerViewState extends State<LockPlayerView>
 
   Offset _unit(Offset point) => point / (_scene.layout?.scale ?? 1);
 
+  // The pointer listener stays still while the painted page moves.
+  Offset _onPage(Offset point) {
+    final shift = _scene.shift.value;
+    if (shift == 0) return point;
+    final size = _scene.layout!.size;
+    final center = size.center(Offset.zero);
+    final at = point - Offset(0, shift * size.height * 1.02);
+    return center + (at - center) / _pageScale(shift);
+  }
+
+  double _pageScale(double shift) => 1 - .05 * math.min(1, shift.abs() * 4);
+
   void _down(PointerDownEvent event) {
-    if (_pointer != null || _scene.layout == null) return;
+    if (!_active || _pointer != null || _scene.layout == null) return;
     if (_scene.rise.target != 0 || _scene.fall.target != 0) return;
     _pointer = event.pointer;
     final point = _unit(event.localPosition);
-    final target = _scene.targetAt(point);
+    _scene.holdPage();
+    final onPage = _onPage(point);
+    final target = _scene.targetAt(onPage);
     _touch = (
       start: point,
+      shift: _scene.shift.value,
       last: point,
       speed: Offset.zero,
       at: event.timeStamp,
@@ -447,11 +572,21 @@ class LockPlayerViewState extends State<LockPlayerView>
       axis: null,
     );
     if (target == LockTarget.line) {
-      _scene.scrubTo(_scene.partAt(point));
+      _scene.scrubTo(_scene.partAt(onPage));
     } else if (target != null) {
       _scene.press(target);
+    } else if (widget.onCustomize != null) {
+      _hold = Timer(kLongPressTimeout, _held);
     }
     _drive();
+  }
+
+  void _held() {
+    if (!mounted || _touch == null) return;
+    _endTouch();
+    _drive();
+    unawaited(HapticFeedback.mediumImpact());
+    widget.onCustomize?.call();
   }
 
   void _move(PointerMoveEvent event) {
@@ -459,7 +594,7 @@ class LockPlayerViewState extends State<LockPlayerView>
     if (event.pointer != _pointer || touch == null) return;
     final point = _unit(event.localPosition);
     if (touch.target == LockTarget.line) {
-      _scene.scrubTo(_scene.partAt(point));
+      _scene.scrubTo(_scene.partAt(_onPage(point)));
       if (!_ticker.isActive) _scene.step(0, _seconds);
       return;
     }
@@ -475,12 +610,14 @@ class LockPlayerViewState extends State<LockPlayerView>
         (way.distance > 8
             ? (way.dx.abs() > way.dy.abs() ? Axis.horizontal : Axis.vertical)
             : null);
+    if (axis != null) _hold?.cancel();
     final seconds = math.max(
       .004,
       (event.timeStamp - touch.at).inMicroseconds / 1e6,
     );
     _touch = (
       start: touch.start,
+      shift: touch.shift,
       last: point,
       speed: Offset.lerp(touch.speed, (point - touch.last) / seconds, .4)!,
       at: event.timeStamp,
@@ -492,9 +629,9 @@ class LockPlayerViewState extends State<LockPlayerView>
       final page = size.width * (size.width > size.height ? .5 : .9);
       _scene.drag(-way.dx / page);
     } else if (axis == Axis.vertical) {
-      final push = way.dy.abs() / size.height * .9;
-      _scene.rise.jump(way.dy < 0 && widget.onUnlock != null ? push : 0);
-      _scene.fall.jump(way.dy > 0 && widget.onAside != null ? push : 0);
+      final push = touch.shift + way.dy / size.height * .9;
+      _scene.rise.jump(push < 0 && widget.onUnlock != null ? -push : 0);
+      _scene.fall.jump(push > 0 && widget.onAside != null ? push : 0);
       _scene
         ..shift.value = _scene.fall.value - _scene.rise.value
         ..buttons.mark();
@@ -513,10 +650,12 @@ class LockPlayerViewState extends State<LockPlayerView>
     if (touch.target == LockTarget.line && scrub != null) {
       _seek(scrub);
     } else if (touch.axis == Axis.horizontal && widget.swipeSkips) {
-      final way = _scene.release(-speed.dx / 400);
+      final way = _scene.release(-speed.dx / 400, at: _now);
       if (way != 0) _skipped(way);
     } else if (touch.axis == Axis.vertical) {
-      _leave(speed.dy / 900);
+      final distance =
+          (touch.last.dy - touch.start.dy) / _scene.layout!.size.height * .9;
+      _leave(speed.dy / 900, distance);
     } else if (touch.target case final target?) {
       _activate(target);
     }
@@ -527,26 +666,28 @@ class LockPlayerViewState extends State<LockPlayerView>
     final touch = _touch;
     _pointer = null;
     _touch = null;
+    _hold?.cancel();
     if (touch == null) return;
     _scene
       ..press(null)
       ..scrubTo(null);
-    if (released) return;
-    if (touch.axis == Axis.horizontal) _scene.release(0);
-    _scene.rise.target = 0;
-    _scene.fall.target = 0;
+    if (!released || touch.axis != Axis.horizontal || !widget.swipeSkips) {
+      _scene.cancelDrag();
+    }
+    if (!released || touch.axis != Axis.vertical) _scene.releasePull();
   }
 
   /// Goes up to unlock or down out of the way, or comes back.
-  void _leave(double speed) {
+  void _leave(double speed, double distance) {
     final up = _scene.rise.value > 0;
     final spring = up ? _scene.rise : _scene.fall;
     final along = up ? -speed : speed;
-    final goes = spring.value > .2 || spring.value > .02 && along > .6;
+    final fresh = math.min(spring.value, up ? -distance : distance);
+    final goes = fresh > .2 || fresh > .02 && along > .6;
     spring
       ..target = goes ? 1 : 0
       ..speed = goes ? math.max(0, along) : 0;
-    if (_scene.reduced) spring.jump(spring.target);
+    if (_scene.reduced) _scene.finishPull();
     if (!goes) return;
     unawaited(HapticFeedback.lightImpact());
     if (up) {
@@ -565,13 +706,13 @@ class LockPlayerViewState extends State<LockPlayerView>
       case LockTarget.previous:
         if (_state.previous == null) {
           widget.onCommand?.call(LockPlayerCommand.previous);
-        } else if (_seconds <= 3 && _scene.skip(-1)) {
+        } else if (_seconds <= 3 && _scene.skip(-1, at: _now)) {
           _skipped(-1);
         } else {
           _seek(0);
         }
       case LockTarget.next:
-        if (_scene.skip(1)) {
+        if (_scene.skip(1, at: _now)) {
           _skipped(1);
         } else {
           widget.onCommand?.call(LockPlayerCommand.next);
@@ -603,7 +744,8 @@ class LockPlayerViewState extends State<LockPlayerView>
       _change(widget.state);
       _drive();
     });
-    widget.onCommand?.call(LockPlayerCommand.skip, way);
+    widget.onCommand?.call(LockPlayerCommand.skip, way, _state);
+    unawaited(_readCovers());
   }
 
   void _seek(double seconds) {
@@ -614,17 +756,13 @@ class LockPlayerViewState extends State<LockPlayerView>
 
   void _change(LockPlayerState state) {
     setState(() => _state = state);
-    _scene
-      ..setState(state)
-      ..step(0, _seconds);
+    if (_scene.setState(state, seconds: _seconds)) unawaited(_readCovers());
   }
 
   // ---- widgets
 
-  Widget _layer(
-    LockLayer layer,
-    void Function(Canvas canvas, Size size) paint,
-  ) {
+  Widget _layer(LockPainting painting) {
+    final (layer, paint) = painting;
     return Positioned.fill(
       child: RepaintBoundary(child: CustomPaint(painter: _Layer(layer, paint))),
     );
@@ -635,21 +773,16 @@ class LockPlayerViewState extends State<LockPlayerView>
     builder: (context, constraints) {
       final media = MediaQuery.of(context);
       final size = constraints.biggest;
-      _setPage(
-        size,
-        widget.still ? EdgeInsets.zero : media.viewPadding,
-        widget.still ? 1 : media.textScaler.scale(16) / 16,
-      );
+      _setPage(size, media.viewPadding, media.textScaler.scale(16) / 16);
       final layout = _scene.layout;
       if (layout == null) return const SizedBox.expand();
       Widget page = Stack(
         children: [
-          _layer(_scene.back, _scene.paintBack),
-          _layer(_scene.cover, (canvas, _) => _scene.paintCover(canvas)),
+          ..._belowFilm,
           if (widget.film case final film? when layout.edge == 1)
-            Positioned.fromRect(
-              rect: _filmRect(layout),
-              child: ValueListenableBuilder(
+            _filmPlace(
+              layout,
+              ValueListenableBuilder(
                 valueListenable: _over,
                 builder: (context, over, child) => AnimatedOpacity(
                   opacity: over.film ? 1 : 0,
@@ -659,17 +792,9 @@ class LockPlayerViewState extends State<LockPlayerView>
                 child: film,
               ),
             ),
-          _layer(_scene.edge, (canvas, _) => _scene.paintEdge(canvas)),
-          _layer(_scene.line, (canvas, _) => _scene.paintLine(canvas)),
-          _layer(_scene.digits, (canvas, _) => _scene.paintDigits(canvas)),
-          _layer(_scene.words, (canvas, _) => _scene.paintWords(canvas)),
-          _layer(_scene.buttons, (canvas, _) => _scene.paintButtons(canvas)),
-          _layer(_scene.lyrics, (canvas, _) => _scene.paintLyrics(canvas)),
+          ..._aboveFilm,
         ],
       );
-      if (widget.still) {
-        return ExcludeSemantics(child: IgnorePointer(child: page));
-      }
       page = ValueListenableBuilder(
         valueListenable: _scene.shift,
         builder: (context, shift, child) {
@@ -677,7 +802,7 @@ class LockPlayerViewState extends State<LockPlayerView>
           return Transform.translate(
             offset: Offset(0, shift * size.height * 1.02),
             child: Transform.scale(
-              scale: 1 - .05 * math.min(1, away * 4),
+              scale: _pageScale(shift),
               child: ClipRRect(
                 clipBehavior: away == 0 ? Clip.none : Clip.antiAlias,
                 borderRadius: BorderRadius.circular(40 * math.min(1, away * 8)),
@@ -688,7 +813,7 @@ class LockPlayerViewState extends State<LockPlayerView>
         },
         child: page,
       );
-      if (widget.leftAlone) return page;
+      if (widget.leftAlone || widget.picture) return page;
       return ColoredBox(
         color: const Color(0xff000000),
         child: ValueListenableBuilder(
@@ -702,7 +827,7 @@ class LockPlayerViewState extends State<LockPlayerView>
                   statusBarIconBrightness: over.darkIcons
                       ? Brightness.dark
                       : Brightness.light,
-                  systemNavigationBarIconBrightness: widget.light
+                  systemNavigationBarIconBrightness: _scene.darkEnd
                       ? Brightness.dark
                       : Brightness.light,
                 ),
@@ -718,29 +843,39 @@ class LockPlayerViewState extends State<LockPlayerView>
               _endTouch();
               _drive();
             },
-            child: Stack(children: [page, ..._spoken(layout)]),
+            child: Stack(
+              children: [
+                page,
+                Positioned.fill(
+                  child: ValueListenableBuilder(
+                    valueListenable: _look,
+                    builder: (_, _, _) =>
+                        Stack(children: [..._spoken(_scene.layout!)]),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       );
     },
   );
 
-  Rect _filmRect(LockPlayerLayout layout) {
-    final over = layout.waveHeight + 2;
-    final cover = layout.cover;
-    final rect = layout.upright
-        ? Rect.fromLTRB(cover.left, cover.top, cover.right + over, cover.bottom)
-        : Rect.fromLTRB(
-            cover.left,
-            cover.top,
-            cover.right,
-            cover.bottom + over,
-          );
-    return Rect.fromLTRB(
-      rect.left * layout.scale,
-      rect.top * layout.scale,
-      rect.right * layout.scale,
-      rect.bottom * layout.scale,
+  Widget _filmPlace(LockPlayerLayout layout, Widget film) {
+    final (rect, radius) = _scene.filmPlace(layout);
+    return Positioned.fromRect(
+      rect: Rect.fromLTRB(
+        rect.left * layout.scale,
+        rect.top * layout.scale,
+        rect.right * layout.scale,
+        rect.bottom * layout.scale,
+      ),
+      child: radius == 0
+          ? film
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(radius * layout.scale),
+              child: film,
+            ),
     );
   }
 
@@ -844,5 +979,5 @@ class _Layer extends CustomPainter {
   void paint(Canvas canvas, Size size) => draw(canvas, size);
 
   @override
-  bool shouldRepaint(_Layer oldDelegate) => true;
+  bool shouldRepaint(_Layer oldDelegate) => draw != oldDelegate.draw;
 }

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/models/home_pin.dart';
+import 'package:mornye/models/look_kind.dart';
 import 'package:mornye/providers/album_track_sort_provider.dart';
 import 'package:mornye/providers/audiobook_provider.dart';
 import 'package:mornye/providers/collection_track_sort_provider.dart';
@@ -14,6 +15,7 @@ import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/home_pins_provider.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/lyrics_output_offset_provider.dart';
+import 'package:mornye/providers/player_look_provider.dart';
 import 'package:mornye/providers/playlist_order_provider.dart';
 import 'package:mornye/providers/podcast_episode_sort_provider.dart';
 import 'package:mornye/providers/podcast_provider.dart';
@@ -26,6 +28,7 @@ import 'package:mornye/services/auto_backup.dart';
 import 'package:mornye/services/backup_service.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/learning_backup.dart';
+import 'package:mornye/services/look_pictures.dart';
 import 'package:mornye/services/song_bpm.dart' show SongBpmStore;
 import 'package:mornye/services/song_gain_store.dart';
 import 'package:mornye/services/song_tempo_store.dart';
@@ -112,6 +115,7 @@ Future<Map<String, dynamic>> exportChoicesBackup({
         EqualizerController.headphonesStorageKey,
         kSongLyricsOffsetsKey,
         kLyricsOutputOffsetsKey,
+        for (final kind in LookKind.values) kind.prefsKey,
       ],
       if (collections) ...[
         AlbumTrackChoices.prefsKey,
@@ -182,6 +186,8 @@ Future<void> restoreChoicesBackup(
     HomePinsNotifier.prefsKey,
     read(homePinsProvider.notifier).restoreFromBackup,
   );
+  // A player finds its pictures as soon as it is there.
+  await LookPictures.instance.restore(bundle.playerPictures);
   // These read their own format and leave a damaged entry out.
   final ownFormats = <String, Future<void> Function(String saved)>{
     DesktopBindings.prefsKey: desktopBindings.restoreFromBackup,
@@ -203,6 +209,9 @@ Future<void> restoreChoicesBackup(
     SongBpmStore.backupKey: SongBpmStore.instance.restoreFromBackup,
     PodcastEpisodeSorts.prefsKey: (saved) =>
         read(podcastEpisodeSortsProvider.notifier).restoreFromBackup(saved),
+    for (final kind in LookKind.values)
+      kind.prefsKey: (saved) =>
+          read(looksProviderOf(kind).notifier).restoreFromBackup(saved),
   };
   for (final MapEntry(:key, value: apply) in ownFormats.entries) {
     if (bundle.choices[key] case final String saved) await apply(saved);
@@ -246,6 +255,16 @@ class BackupSelection {
   final bool learning;
 }
 
+/// The files of the pictures on people's own players and lock screens, by
+/// their ids. The ones in use come first, in case not all of them fit.
+Future<Map<String, String>> exportPlayerPictures(BackupProviderReader read) =>
+    LookPictures.instance.files(
+      first: {
+        for (final kind in LookKind.values)
+          for (final look in read(looksProviderOf(kind)).all) ...look.pictures,
+      },
+    );
+
 /// Writes a backup of [selection] to [outputDirectory] (the app's backups
 /// folder when null) and returns the file.
 Future<File> writeAppBackup(
@@ -288,6 +307,9 @@ Future<File> writeAppBackup(
       collections: selection.collections,
       listening: selection.listening,
     ),
+    playerPictures: selection.settings
+        ? await exportPlayerPictures(read)
+        : const {},
     writeLearning: selection.learning ? writeLearningBackup : null,
     outputDirectory: outputDirectory,
   );

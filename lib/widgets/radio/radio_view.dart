@@ -14,6 +14,7 @@ import 'package:mornye/screens/radio/radio_station_list_screen.dart';
 import 'package:mornye/services/radio/radio_genres.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/adaptive_layout.dart' show touchPageMargin;
 import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/nav_bar_inset.dart';
@@ -41,6 +42,7 @@ import 'package:mornye/widgets/radio/radio_station_tile.dart';
 import 'package:mornye/widgets/radio/radio_tab_toolbar.dart';
 import 'package:mornye/widgets/radio/radio_tuner.dart';
 import 'package:mornye/widgets/radio/radio_wall.dart';
+import 'package:mornye/widgets/reorder_lift.dart' show DragHandleArea;
 import 'package:mornye/widgets/scaled_drag_proxy.dart';
 import 'package:mornye/widgets/sliver_layout_info_builder.dart';
 import 'package:mornye/widgets/track_card.dart';
@@ -365,9 +367,9 @@ class _RadioViewState extends ConsumerState<RadioView> {
       sliver: SliverToBoxAdapter(
         child: Padding(
           padding: EdgeInsetsDirectional.fromSTEB(
-            tokens.gapLg,
+            touchPageMargin(context),
             widget.showHeader ? 0 : tokens.gapMd,
-            tokens.gapLg,
+            touchPageMargin(context),
             0,
           ),
           child: mediaSearchRowWidth(
@@ -600,7 +602,7 @@ class _RadioViewState extends ConsumerState<RadioView> {
                 child: RadioStationTile(
                   station: station,
                   among: order,
-                  trailing: ReorderableDragStartListener(
+                  trailing: DragHandleArea(
                     index: index,
                     child: SizedBox.square(
                       dimension: context.tokens.minTouchTarget,

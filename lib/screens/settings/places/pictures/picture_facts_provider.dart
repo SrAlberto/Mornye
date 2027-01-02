@@ -17,10 +17,12 @@ import 'package:mornye/providers/equalizer_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/library_counts_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/lock_player_wiring.dart';
 import 'package:mornye/providers/lyrics_translation_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/network_offline_provider.dart';
 import 'package:mornye/providers/network_upload_provider.dart';
+import 'package:mornye/providers/player_look_provider.dart';
 import 'package:mornye/providers/podcast_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
@@ -32,6 +34,8 @@ import 'package:mornye/services/link/client/link_client_controller.dart';
 import 'package:mornye/services/link/desktop/link_desktop_host.dart';
 import 'package:mornye/services/link/link_client_api.dart';
 import 'package:mornye/services/link/link_source_names.dart';
+import 'package:mornye/services/look_pictures.dart';
+import 'package:mornye/services/look_textures.dart';
 import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/playback_deck.dart';
@@ -121,6 +125,7 @@ final pictureFilesProvider = FutureProvider.autoDispose<PictureFiles>((
     'year': year,
     'date': track.releaseDate,
     'isrc': 'EXABC2600001',
+    'upc': '012345678905',
     'provider': 'example',
     'provider_id': '123',
     'playlist_position': 5,
@@ -383,6 +388,34 @@ List<PictureSource> _downloadSources(
   ];
 }
 
+/// Counts the pictures and textures that have come in: the ones the player and
+/// the lock screen in use show are read here.
+final _playerArtProvider = NotifierProvider.autoDispose<_PlayerArt, int>(
+  _PlayerArt.new,
+);
+
+class _PlayerArt extends Notifier<int> {
+  @override
+  int build() {
+    final look = ref.watch(playerLooksProvider.select((looks) => looks.look));
+    final pictures = {
+      if (!look.isClassic) ...look.pictures,
+      ...?ref.watch(ownLockLookProvider)?.pictures,
+    };
+    final art = Listenable.merge([
+      ...pictures.map(LookPictures.instance.changesFor),
+      LookTextures.ready,
+    ]);
+    void came() => state++;
+    art.addListener(came);
+    ref.onDispose(() => art.removeListener(came));
+    for (final id in pictures) {
+      unawaited(LookPictures.instance.load(id));
+    }
+    return 0;
+  }
+}
+
 /// How the app is set now. The words come from the page, which knows the
 /// language.
 final pictureFactsProvider = Provider.autoDispose<PictureFacts>((ref) {
@@ -418,6 +451,7 @@ final pictureFactsProvider = Provider.autoDispose<PictureFacts>((ref) {
   final usb = android ? ref.watch(usbStatusProvider) : const UsbAudioStatus();
   // A computer's exclusive output plays songs one by one.
   final mixes = settings.autoMix && !(desktop && settings.exclusiveOutput);
+  final look = ref.watch(playerLooksProvider.select((looks) => looks.look));
 
   return PictureFacts(
     songs: ref.watch(pictureSongsProvider).value ?? const [],
@@ -425,6 +459,7 @@ final pictureFactsProvider = Provider.autoDispose<PictureFacts>((ref) {
     scanning: ref.watch(localLibraryProvider.select((s) => s.isScanning)),
     themeMode: theme.themeMode,
     seed: theme.seedColor,
+    palette: theme.accentPalette,
     wallpaper: theme.useDynamicColor
         ? ref.watch(initialDynamicColorsProvider)?.schemes
         : null,
@@ -439,7 +474,10 @@ final pictureFactsProvider = Provider.autoDispose<PictureFacts>((ref) {
         settings.playerCoverStyleFor(mornye: false) == 'fullscreen',
     coverSize: settings.playerCoverSize,
     coverFade: 1 - playerCoverFadeStart(.5, settings.playerCoverFade),
+    coverWhole: settings.playerCoverWhole,
     movingBackground: settings.playerMovingBackground,
+    player: look.isClassic ? null : look,
+    playerArt: ref.watch(_playerArtProvider),
     playerStaysOpen: settings.desktopPlayerExpanded,
     equalizer: _equalizerCurve(ref.watch(equalizerProvider)),
     speed: settings.playbackSpeed,
@@ -518,6 +556,8 @@ final pictureFactsProvider = Provider.autoDispose<PictureFacts>((ref) {
     extensionTab: settings.showExtensionStore,
     outside: settings.outsideLook,
     lockPlayer: settings.lockPlayer,
+    lockPlayerIsMornye: ref.watch(lockPlayerIsMornyeProvider),
+    lockLook: ref.watch(ownLockLookProvider),
     backupOn: settings.autoBackupEnabled,
     backupRunning: backup.running,
     backupFailed: backup.failed,

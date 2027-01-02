@@ -18,6 +18,7 @@ import 'package:mornye/widgets/desktop/desktop_top_row.dart';
 import 'package:mornye/widgets/home_feed/feed_art.dart';
 import 'package:mornye/widgets/home_feed/feed_tone.dart';
 import 'package:mornye/widgets/sliver_layout_info_builder.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 
 /// One piece of a [FeedWall]: a cover, or a bare shape in a colour.
 @immutable
@@ -296,7 +297,12 @@ class _WallState extends State<_Wall> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _entrance = MaterialMotionScope.allows(context, MaterialMotionTier.mid)
+    _entrance =
+        MaterialMotionScope.allows(
+          context,
+          MaterialMotionTier.mid,
+          MotionArea.pages,
+        )
         ? ModalRoute.of(context)?.animation
         : null;
     _syncTurn();
@@ -307,7 +313,11 @@ class _WallState extends State<_Wall> {
         widget.head.turning &&
         widget.covered < 1 &&
         _turns.contains(true) &&
-        MaterialMotionScope.allows(context, MaterialMotionTier.high) &&
+        MaterialMotionScope.allows(
+          context,
+          MaterialMotionTier.high,
+          MotionArea.pictures,
+        ) &&
         TickerMode.valuesOf(context).enabled;
     turns ? _turn.start() : _turn.stop();
   }
@@ -397,60 +407,52 @@ class _WallState extends State<_Wall> {
                           children: _tiles,
                         ),
                       ),
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: feedFade(
-                          surface,
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          from: 0.16,
-                          to: 0.84,
+                    if (covered < 1)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: feedFade(
+                            surface,
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            from: 0.16,
+                            to: 0.84,
+                          ),
                         ),
                       ),
-                    ),
-                    if (covered > 0)
+                    if (covered > 0 && covered < 1)
                       ColoredBox(color: surface.withValues(alpha: covered)),
                   ],
                 ),
               ),
             ),
           ),
-          // The clock and the back button read on any cover.
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            height: math.min(extent, top + 72),
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: feedFade(
-                    surface.withValues(alpha: 0.72),
-                    begin: Alignment.bottomCenter,
-                    end: Alignment.topCenter,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          // What scrolls under the bar fades out below it.
-          if (covered >= 1)
+          if (covered < 1)
+            // The clock and the back button read on any cover.
             Positioned(
               left: 0,
               right: 0,
-              top: extent,
-              height: 18,
+              top: 0,
+              height: math.min(extent, top + 72),
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: feedFade(
-                      surface,
+                      surface.withValues(alpha: 0.72),
                       begin: Alignment.bottomCenter,
                       end: Alignment.topCenter,
                     ),
                   ),
                 ),
               ),
+            )
+          else
+            // The page now passes under the bar, as under every other one.
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: head.minExtent,
+              child: AbsorbPointer(child: TopBarFrost(color: surface)),
             ),
           ..._words(context, extent, along),
           if (head.action case final action?) _disc(context, action, along),

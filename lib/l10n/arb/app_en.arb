@@ -720,6 +720,11 @@
   "@sectionPlaybackQueue": {
     "description": "Playback settings section for how the play queue behaves"
   },
+  "queuePlaysFirst": "Queued songs play first",
+  "@queuePlaysFirst": {
+    "description": "Playback setting: Add to queue puts songs right after the current one, in the order they are added, before the rest of the list"
+  },
+  "queuePlaysFirstDescription": "Songs added to the queue play right after the current song, in the order you add them. Then the list goes on.",
   "queueNoDuplicates": "No duplicates in queue",
   "@queueNoDuplicates": {
     "description": "Playback setting: adding a song already coming up in the queue moves it instead of adding a second copy"
@@ -765,10 +770,16 @@
   "usbBitPerfect": "Hi-res and bit-perfect audio",
   "usbBitPerfectDescription": "Preserve source precision on compatible outputs. Choose direct USB or AAudio exclusive below; otherwise Android USB output requires Android 14 or later. Applies from the next track, without AutoMix or normalization. System volume may not control direct USB.",
   "usbHardwareVolume": "DAC hardware volume",
+  "usbSoftwareVolume": "Software volume",
+  "usbSoftwareVolumeHint": "The slider and phone buttons control PCM for this DAC. Starts at −48 dB. Below 0 dB, playback is no longer bit-perfect. DSD and DoP stay paused.",
+  "usbSoftwareVolumeAccess": "Tap to grant USB access and set the volume before playing.",
+  "usbSoftwareVolumeOff": "Pause first and turn down your DAC or amplifier. Turning off software volume can bring the sound back to full volume.",
+  "usbSoftwareVolumeDsd": "Software volume works with PCM only. It is unavailable for native DSD and DoP.",
+  "usbSoftwareVolumeFailed": "Mornye could not apply the volume for this DAC. Check the connection and try again.",
   "usbVolumeWarningTitle": "Check your listening volume",
   "usbVolumeWarning": "Direct USB audio can be much louder than normal playback, and phone volume buttons may not control it. Lower your DAC or amplifier volume before starting. When supported, Mornye sets the DAC to at most −40 dB on connection; this does not guarantee a safe listening level on every amplifier or headphone.",
   "usbVolumeAccept": "I understand",
-  "usbVolumeUnavailable": "Playback is paused because this DAC has no verified hardware volume control. Lower the DAC or amplifier volume, then enable fixed-volume output if needed and select the track again.",
+  "usbVolumeUnavailable": "Playback paused. This DAC has no verified volume control. In Direct USB settings, enable Software volume for PCM, then select the track again.",
   "usbFixedVolume": "Allow fixed-volume USB output",
   "usbFixedVolumeDescription": "For DACs without a volume control accessible to the app. Keep off for USB headsets without their own volume control. Applies from the next track.",
   "usbFixedVolumeWarning": "The app cannot lower the volume on this output. Audio may start at full level, and the phone volume slider will not help. Only continue after lowering the volume on your DAC or external amplifier. Do not enable this for a headset without its own volume control.",
@@ -854,7 +865,7 @@
     "description": "Added to the Dolby loudness description while volume normalization is on and Home theater is selected"
   },
   "usbDirect": "Direct USB driver",
-  "usbDirectDescription": "Use exclusive USB audio with Android USB permission. FLAC, WAV, ALAC, DSF/DFF and WavPack DSD stay bit-perfect; AAC, MP3, Opus and Vorbis are decoded by the phone and sent directly. Native DSD requires a recognized compatible DAC. Applies from the next track.",
+  "usbDirectDescription": "Use exclusive USB access to send audio directly to a compatible DAC. Lossless PCM can stay bit-perfect at its original rate with no attenuation. Native DSD and DoP need a compatible DAC and software volume off. Applies from the next track.",
   "usbDsdOverPcm": "DSD over PCM (DoP)",
   "usbDsdOverPcmDescription": "Enable only if your DAC explicitly supports DoP. Sends DSF/DFF and WavPack DSD inside a PCM carrier when native DSD is unavailable. An incompatible device may play noise; leave off for ordinary USB headsets.",
   "usbMaxSampleRate": "Highest sample rate",
@@ -875,6 +886,15 @@
   "usbOutputCancelled": "USB preparation was cancelled. Select a track to try again.",
   "usbBitPerfectNoDevice": "No USB DAC connected. Using normal audio output.",
   "usbBitPerfectFallback": "This device or audio format does not support bit-perfect output. Using normal playback.",
+  "usbMixerUnavailable": "On this device, Android offers no bit-perfect mode for this DAC. Using normal playback. \"{option}\" works without it.",
+  "@usbMixerUnavailable": {
+    "description": "Status under the USB DAC output on Android when the system lists no bit-perfect mixer for the connected DAC; {option} is the name of the direct USB output",
+    "placeholders": {
+      "option": {
+        "type": "String"
+      }
+    }
+  },
   "usbBitPerfectRouteChanged": "The USB audio route changed. Playback paused; select a track to reconnect.",
   "usbFormatUnsupported": "This song's format ({format}) cannot be sent directly to the DAC yet. Using normal playback.",
   "@usbFormatUnsupported": {
@@ -929,8 +949,8 @@
   "appearanceFullLiquidGlass": "Full Liquid Glass",
   "appearanceFullLiquidGlassSubtitle": "Refract the backdrop behind the navigation bar and mini player on supported renderers.",
   "appearanceGlassOutlines": "Glass outlines",
-  "appearanceGlassOutlinesSubtitle": "Show decorative edges around Mornye glass. Turning this off keeps blur and refraction.",
-  "appearanceGlassClaritySubtitle": "Adjust transparency in Mornye menus and navigation. Text contrast is preserved.",
+  "appearanceGlassOutlinesSubtitle": "Show decorative edges around the glass of the Cupertino style. Turning this off keeps blur and refraction.",
+  "appearanceGlassClaritySubtitle": "Adjust transparency in the menus and navigation of the Cupertino style. Text contrast is preserved.",
   "appearanceGlassTinted": "Tinted",
   "appearanceGlassClear": "Clear",
   "appearanceGlassClearPerformance": "Very clear glass may use more power and feel less smooth on older devices. Lower clarity if needed.",
@@ -3745,7 +3765,7 @@
   },
   "trackTableTime": "Time",
   "@trackTableTime": {
-    "description": "Short column header for a song's length in the song table of the Mornye style"
+    "description": "Short column header for a song's length in the song table of the Cupertino style"
   },
   "trackAudioQuality": "Audio quality",
   "@trackAudioQuality": {
@@ -4518,7 +4538,7 @@
   "appearancePlayerWidgetUnavailable": "Couldn’t open the player widget editor.",
   "appearanceDesktopSongsTable": "Songs as a full table",
   "@appearanceDesktopSongsTable": {
-    "description": "Toggle on a computer in the Mornye style: the Library Songs page is a striped table across the window with columns such as Time, Genre and Quality"
+    "description": "Toggle on a computer in the Cupertino style: the Library Songs page is a striped table across the window with columns such as Time, Genre and Quality"
   },
   "appearanceDesktopSongsTableSubtitle": "Striped rows across the window with more columns. Turn off for the earlier list",
   "@appearanceDesktopSongsTableSubtitle": {
@@ -4619,6 +4639,78 @@
   "appearanceInterfaceSizeLarger": "Larger",
   "@appearanceInterfaceSizeLarger": {
     "description": "Label at the large end of the Interface size slider"
+  },
+  "appearanceAnimations": "Animations",
+  "@appearanceAnimations": {
+    "description": "Title of the choice of which animations play"
+  },
+  "appearanceAnimationsAutomatic": "Automatic",
+  "@appearanceAnimationsAutomatic": {
+    "description": "Choice: the device decides"
+  },
+  "appearanceAnimationsAutomaticHint": "Only what this device can play smoothly",
+  "@appearanceAnimationsAutomaticHint": {
+    "description": "Under Animations while Automatic is chosen"
+  },
+  "appearanceAnimationsAll": "All",
+  "@appearanceAnimationsAll": {
+    "description": "Choice: every animation"
+  },
+  "appearanceAnimationsAllHint": "Every animation, even on a slow device. It may stutter",
+  "@appearanceAnimationsAllHint": {
+    "description": "Under Animations while All is chosen"
+  },
+  "appearanceAnimationsCustom": "Custom",
+  "@appearanceAnimationsCustom": {
+    "description": "Choice: pick the parts yourself"
+  },
+  "appearanceAnimationsCustomHint": "Only the ones turned on below",
+  "@appearanceAnimationsCustomHint": {
+    "description": "Under Animations while Custom is chosen; the switches follow below"
+  },
+  "appearanceAnimationsReduced": "The device asks for less motion, so most animations stay off",
+  "@appearanceAnimationsReduced": {
+    "description": "Under Animations while the system asks for less motion"
+  },
+  "appearanceAnimationsPages": "Pages and sheets",
+  "@appearanceAnimationsPages": {
+    "description": "Switch for the motion of pages and sheets"
+  },
+  "appearanceAnimationsPagesHint": "Opening, closing and switching",
+  "@appearanceAnimationsPagesHint": {
+    "description": "Under Pages and sheets"
+  },
+  "appearanceAnimationsPlayer": "Player",
+  "@appearanceAnimationsPlayer": {
+    "description": "Switch for the motion of the player"
+  },
+  "appearanceAnimationsPlayerHint": "Player, mini player and queue",
+  "@appearanceAnimationsPlayerHint": {
+    "description": "Under Player"
+  },
+  "appearanceAnimationsLyrics": "Lyrics",
+  "@appearanceAnimationsLyrics": {
+    "description": "Switch for the motion of the lyrics"
+  },
+  "appearanceAnimationsLyricsHint": "Rising words and gliding lines",
+  "@appearanceAnimationsLyricsHint": {
+    "description": "Under Lyrics"
+  },
+  "appearanceAnimationsPictures": "Moving pictures",
+  "@appearanceAnimationsPictures": {
+    "description": "Switch for pictures that move by themselves"
+  },
+  "appearanceAnimationsPicturesHint": "Home, Rewind, Settings and the app's opening",
+  "@appearanceAnimationsPicturesHint": {
+    "description": "Under Moving pictures"
+  },
+  "appearanceAnimationsDetails": "Small details",
+  "@appearanceAnimationsDetails": {
+    "description": "Switch for the motion of buttons, lists and numbers"
+  },
+  "appearanceAnimationsDetailsHint": "Buttons, lists and numbers",
+  "@appearanceAnimationsDetailsHint": {
+    "description": "Under Small details"
   },
   "appearanceAnimationSpeed": "Animation speed",
   "@appearanceAnimationSpeed": {
@@ -5833,6 +5925,70 @@
   "@playbackNormalizationModeAlbum": {
     "description": "Gain mode that keeps the loudness differences inside an album"
   },
+  "playbackNormalizationAutomatic": "Automatic pre-amp",
+  "@playbackNormalizationAutomatic": {
+    "description": "Switch title: the quietest song in the Library sets the normalization pre-amp by itself"
+  },
+  "playbackNormalizationAutomaticDescription": "The quietest song in your Library sets the pre-amp. All songs then play equally loud and nothing clips, but the music gets quieter.",
+  "@playbackNormalizationAutomaticDescription": {
+    "description": "Subtitle of the Automatic pre-amp switch"
+  },
+  "playbackNormalizationAutomaticHint": "All songs equally loud without clipping, but quieter",
+  "@playbackNormalizationAutomaticHint": {
+    "description": "One-line subtitle of the Automatic pre-amp switch on a phone"
+  },
+  "playbackNormalizationAutomaticReading": "Reading the gain of your songs, {done} of {total}",
+  "@playbackNormalizationAutomaticReading": {
+    "description": "Under the pre-amp slider while the ReplayGain tags of the Library are read; done and total count songs",
+    "placeholders": {
+      "done": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "playbackNormalizationAutomaticSong": "“{song}” by {artist} is the quietest song in your Library and sets the pre-amp.",
+  "@playbackNormalizationAutomaticSong": {
+    "description": "Under the pre-amp slider: the song that decides the automatic pre-amp",
+    "placeholders": {
+      "song": {
+        "type": "String"
+      },
+      "artist": {
+        "type": "String"
+      }
+    }
+  },
+  "playbackNormalizationAutomaticLimit": "This is as low as it goes. The quietest songs, such as “{song}” by {artist}, play a little quieter than the rest.",
+  "@playbackNormalizationAutomaticLimit": {
+    "description": "Under the pre-amp slider when the automatic pre-amp is at its lowest value and some songs need more",
+    "placeholders": {
+      "song": {
+        "type": "String"
+      },
+      "artist": {
+        "type": "String"
+      }
+    }
+  },
+  "playbackNormalizationAutomaticNoQuietSong": "No song in your Library has to be turned up, so the pre-amp stays at 0 dB.",
+  "@playbackNormalizationAutomaticNoQuietSong": {
+    "description": "Under the pre-amp slider when every song is louder than the target"
+  },
+  "playbackNormalizationAutomaticNoTags": "No song in your Library has ReplayGain tags yet.",
+  "@playbackNormalizationAutomaticNoTags": {
+    "description": "Under the pre-amp slider when the automatic pre-amp has no tags to go by"
+  },
+  "playbackNormalizationAutomaticUntagged": "Songs without ReplayGain tags are turned down as much as most of your songs.",
+  "@playbackNormalizationAutomaticUntagged": {
+    "description": "Under the pre-amp slider while the pre-amp is automatic"
+  },
+  "playbackNormalizationBoostAutomatic": "Not needed while the pre-amp is automatic.",
+  "@playbackNormalizationBoostAutomatic": {
+    "description": "Note on the Turn quiet songs up switch, which is off while the pre-amp is automatic"
+  },
   "playbackNormalizationPreamp": "Pre-amp",
   "@playbackNormalizationPreamp": {
     "description": "Label for the dB offset applied on top of ReplayGain during playback"
@@ -6013,9 +6169,9 @@
   "@playbackOffWhileExclusiveOutput": {
     "description": "Playback setting subtitle line: why AutoMix is greyed out while desktop exclusive output is on"
   },
-  "playbackNotUsedByMornyeStyle": "Not used by the Mornye style.",
+  "playbackNotUsedByMornyeStyle": "Not used by the Cupertino style.",
   "@playbackNotUsedByMornyeStyle": {
-    "description": "Playback setting subtitle line: why a Material-only player option is greyed out in the Mornye style"
+    "description": "Playback setting subtitle line: why a Material-only player option is greyed out in the Cupertino style"
   },
   "metadataProviderOrderInfo": "Providers are asked in this order, from top to bottom.",
   "@metadataProviderOrderInfo": {
@@ -6426,15 +6582,6 @@
   "selectionFindLyrics": "Find lyrics",
   "@selectionFindLyrics": {
     "description": "Action for selected songs, and the title of its dialogs: look up lyrics online for the songs that have none"
-  },
-  "findLyricsConfirm": "{count, plural, =1{Look for lyrics online for 1 song?} other{Look for lyrics online for {count} songs?}}",
-  "@findLyricsConfirm": {
-    "description": "Confirmation before looking up lyrics for the selected songs without lyrics",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
   },
   "findLyricsSkipped": "{count, plural, =1{1 song already has lyrics and is skipped.} other{{count} songs already have lyrics and are skipped.}}",
   "@findLyricsSkipped": {
@@ -7675,17 +7822,17 @@
   "@downloadAppleQqMultiPersonDisabled": {
     "description": "Subtitle when multi-person lyrics is off"
   },
-  "downloadAppleElrcWordSync": "Apple Music eLRC Word Sync",
+  "downloadAppleElrcWordSync": "Word timing for downloads",
   "@downloadAppleElrcWordSync": {
-    "description": "Setting for preserving Apple Music word-by-word eLRC timestamps"
+    "description": "Setting for preserving word timing in automatically fetched lyrics"
   },
-  "downloadAppleElrcWordSyncEnabled": "Raw word-by-word timestamps preserved",
+  "downloadAppleElrcWordSyncEnabled": "Keep word timing when available",
   "@downloadAppleElrcWordSyncEnabled": {
-    "description": "Subtitle when Apple Music eLRC word sync is enabled"
+    "description": "Subtitle when automatic lyrics keep word timing"
   },
-  "downloadAppleElrcWordSyncDisabled": "Safer line-by-line Apple Music lyrics",
+  "downloadAppleElrcWordSyncDisabled": "Save line timing where supported",
   "@downloadAppleElrcWordSyncDisabled": {
-    "description": "Subtitle when Apple Music eLRC word sync is disabled"
+    "description": "Subtitle when automatic lyrics use line timing"
   },
   "downloadFilterContributing": "Filter Contributing Artists",
   "@downloadFilterContributing": {
@@ -7839,17 +7986,42 @@
   "@lyricsPickerNoProviders": {
     "description": "Shown in the lyrics picker when no provider is enabled"
   },
-  "lyricsPickerReplaceTitle": "Replace the lyrics?",
-  "@lyricsPickerReplaceTitle": {
-    "description": "Dialog title after choosing other lyrics for the playing song, which already has lyrics"
-  },
   "lyricsPickerReplaceMessage": "This replaces the lyrics saved with the song, including your own edits.",
   "@lyricsPickerReplaceMessage": {
-    "description": "Dialog text after choosing other lyrics for the playing song, which already has lyrics"
+    "description": "Note above Save lyrics when the song already has lyrics"
   },
-  "lyricsPickerReplace": "Replace",
-  "@lyricsPickerReplace": {
-    "description": "Button that replaces the playing song's lyrics with the chosen ones"
+  "lyricsPickerSave": "Save lyrics",
+  "@lyricsPickerSave": {
+    "description": "Button that writes the lyrics on show into the song file. Nothing is written before it"
+  },
+  "lyricsPickerUse": "Use these lyrics",
+  "@lyricsPickerUse": {
+    "description": "Button that takes the lyrics on show over without writing the song file, such as into the metadata form"
+  },
+  "lyricsPickerUntimed": "No timing, so they will not follow the song.",
+  "@lyricsPickerUntimed": {
+    "description": "Note over a preview of lyrics without timestamps"
+  },
+  "lyricsPickerPlayToCheck": "Play the song to check the timing.",
+  "@lyricsPickerPlayToCheck": {
+    "description": "Note over a preview of synced lyrics, which has a play button below it"
+  },
+  "lyricsReviewTitle": "Check the lyrics",
+  "@lyricsReviewTitle": {
+    "description": "Title of the list of lyrics found for several songs, before they are saved"
+  },
+  "lyricsReviewHint": "Nothing is saved yet. Tap a song to read its lyrics or choose others.",
+  "@lyricsReviewHint": {
+    "description": "Note over the list of lyrics found for several songs"
+  },
+  "lyricsReviewSave": "Save lyrics ({count})",
+  "@lyricsReviewSave": {
+    "description": "Button that saves the found lyrics of the songs switched on",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "lyricsPickerWordSynced": "Word-synced",
   "@lyricsPickerWordSynced": {
@@ -8313,6 +8485,14 @@
   "@hiResReportGradeCleanBody": {
     "description": "Explains the clean outcome"
   },
+  "hiResReportGradeUncertain": "Cannot tell for sure",
+  "@hiResReportGradeUncertain": {
+    "description": "Inspection outcome: the audio fits a lossy source and a master alike"
+  },
+  "hiResReportGradeUncertainBody": "The sound is cut near 20 kHz. Opus and MP3 at 320 kbps do that, and so do some masters. Nothing else in the audio tells them apart.",
+  "@hiResReportGradeUncertainBody": {
+    "description": "Explains the uncertain outcome"
+  },
   "hiResReportIntegrity": "Integrity",
   "@hiResReportIntegrity": {
     "description": "Report section: whether the file's audio is intact"
@@ -8491,15 +8671,29 @@
       }
     }
   },
-  "hiResReportLossySuspectedPattern": "A faint MP3 frame pattern showed, too weak to be sure.",
+  "hiResReportLossyResampled": "The pattern fits {rate}, so the sample rate was changed after decoding.",
+  "@hiResReportLossyResampled": {
+    "description": "Lossy finding: the frame pattern sits at another sample rate than the file's",
+    "placeholders": {
+      "rate": {
+        "type": "String"
+      }
+    }
+  },
+  "hiResReportLossySuspectedPattern": "A faint {codec} frame pattern showed, too weak to be sure.",
   "@hiResReportLossySuspectedPattern": {
-    "description": "Lossy finding: weak evidence of an MP3 frame grid"
+    "description": "Lossy finding: weak evidence of a codec frame grid",
+    "placeholders": {
+      "codec": {
+        "type": "String"
+      }
+    }
   },
   "hiResReportLossySuspectedLowpass": "No frame pattern was found, but the low-pass above is where a lossy encoder would cut.",
   "@hiResReportLossySuspectedLowpass": {
     "description": "Lossy finding: only the low-pass points to a lossy source"
   },
-  "hiResReportLossyNotFound": "No frame pattern of AAC, Vorbis or MP3 was found. Opus leaves none, and resampling after decoding erases the others, so this does not rule out a lossy source.",
+  "hiResReportLossyNotFound": "No frame pattern of AAC, Vorbis, MP3 or Opus was found. Processing after decoding can erase it, so this does not rule out a lossy source.",
   "@hiResReportLossyNotFound": {
     "description": "Lossy finding: nothing detected, with the limits of the test"
   },
@@ -9797,6 +9991,74 @@
   "queueRateLimitMessage": "This track may still be available. Wait a few minutes, reduce parallel downloads, then retry.",
   "@queueRateLimitMessage": {
     "description": "Explanation shown on a failed queue item when the download service rate limits requests"
+  },
+  "appearanceOwnColor": "Your own color",
+  "@appearanceOwnColor": {
+    "description": "Settings row and first swatch: the accent color the person picked themselves"
+  },
+  "appearanceBlackAndWhite": "Black and white",
+  "@appearanceBlackAndWhite": {
+    "description": "Accessibility label of the accent swatch that gives a theme without color"
+  },
+  "appearancePalette": "Palette",
+  "@appearancePalette": {
+    "description": "Settings row: how the theme's colors grow out of the accent color"
+  },
+  "appearancePaletteCalm": "Calm",
+  "@appearancePaletteCalm": {
+    "description": "Name of a palette, under a small tile; keep it to about ten letters"
+  },
+  "appearancePaletteVibrant": "Vibrant",
+  "@appearancePaletteVibrant": {
+    "description": "Name of a palette, under a small tile; keep it to about ten letters"
+  },
+  "appearancePaletteExpressive": "Expressive",
+  "@appearancePaletteExpressive": {
+    "description": "Name of a palette, under a small tile; keep it to about ten letters"
+  },
+  "appearancePaletteFaithful": "Faithful",
+  "@appearancePaletteFaithful": {
+    "description": "Name of the palette that stays close to the picked color, under a small tile; keep it to about ten letters"
+  },
+  "appearancePaletteCalmAbout": "Soft shades of your color",
+  "@appearancePaletteCalmAbout": {
+    "description": "What the Calm palette does with the accent color"
+  },
+  "appearancePaletteVibrantAbout": "Strong shades of your color",
+  "@appearancePaletteVibrantAbout": {
+    "description": "What the Vibrant palette does with the accent color"
+  },
+  "appearancePaletteExpressiveAbout": "Other colors that go with yours",
+  "@appearancePaletteExpressiveAbout": {
+    "description": "What the Expressive palette does with the accent color"
+  },
+  "appearancePaletteFaithfulAbout": "As close to your color as possible",
+  "@appearancePaletteFaithfulAbout": {
+    "description": "What the Faithful palette does with the accent color"
+  },
+  "appearancePaletteGray": "Black and white look the same in every palette",
+  "@appearancePaletteGray": {
+    "description": "Shown in place of the palette's description while the theme is black and white"
+  },
+  "appearanceColorCode": "Color code",
+  "@appearanceColorCode": {
+    "description": "Label of the field that takes a color as text, such as #1DB954"
+  },
+  "appearanceColorCodeError": "Write it as #1DB954 or 29, 185, 84",
+  "@appearanceColorCodeError": {
+    "description": "Shown when the text in the color code field is no color; keep both examples as they are"
+  },
+  "appearanceColorHue": "Hue",
+  "@appearanceColorHue": {
+    "description": "Accessibility label of the slider that goes through the colors of the rainbow"
+  },
+  "appearanceColorStrength": "Strength",
+  "@appearanceColorStrength": {
+    "description": "Accessibility label of the slider from a pale to a full color"
+  },
+  "appearanceColorLightness": "Lightness",
+  "@appearanceColorLightness": {
+    "description": "Accessibility label of the slider from a dark to a light color"
   },
   "appearanceSelectAccentColor": "Select accent color {hex}",
   "@appearanceSelectAccentColor": {
@@ -11107,10 +11369,6 @@
   "@nowPlayingSearchLyricsOnline": {
     "description": "Button in the player's empty lyrics state that looks up lyrics from the enabled lyrics providers"
   },
-  "nowPlayingNoLyricsOnline": "No lyrics found online",
-  "@nowPlayingNoLyricsOnline": {
-    "description": "Empty state after an online lyrics search for the playing track found nothing"
-  },
   "nowPlayingTranslateLyricsTo": "Translate to {language}",
   "@nowPlayingTranslateLyricsTo": {
     "description": "Player lyrics menu action that translates the current lyrics with the user's AI provider into the language chosen in settings; language is that language's own name",
@@ -11375,6 +11633,34 @@
   "libraryAllArtists": "All Artists",
   "@libraryAllArtists": {
     "description": "First row of the Library's artist list on a computer: shows every artist's albums, one artist after another"
+  },
+  "libraryArtistFavorites": "Favorites",
+  "@libraryArtistFavorites": {
+    "description": "Heading over the favorite artists at the top of the Library's artist list"
+  },
+  "libraryArtistSortName": "Name",
+  "@libraryArtistSortName": {
+    "description": "Order of the Library's artist list: by name"
+  },
+  "libraryArtistSortSongs": "Most Songs",
+  "@libraryArtistSortSongs": {
+    "description": "Order of the Library's artist list: the artists with the most songs first"
+  },
+  "libraryArtistNewestAlbum": "Newest Album",
+  "@libraryArtistNewestAlbum": {
+    "description": "Over the newest of an artist's albums in the Library"
+  },
+  "libraryArtistAppearsOn": "Appears On",
+  "@libraryArtistAppearsOn": {
+    "description": "Heading over other artists' albums in the Library that this artist has songs on"
+  },
+  "libraryArtistSortAlbums": "Sort Albums",
+  "@libraryArtistSortAlbums": {
+    "description": "Menu item on a Library artist's page that opens the choice of album order, and that choice's title"
+  },
+  "libraryArtistSelectSongs": "Select Songs",
+  "@libraryArtistSelectSongs": {
+    "description": "Menu item on a Library artist's page that lists their songs ready to pick several"
   },
   "libraryArtistAlbumsAndSongs": "{albumCount, plural, one{{albumCount} album} other{{albumCount} albums}}, {count, plural, one{{count} song} other{{count} songs}}",
   "@libraryArtistAlbumsAndSongs": {
@@ -13070,6 +13356,10 @@
   "@songAnalysisOnlyWhileChargingHint": {
     "description": "One-line subtitle of the Analyze only while charging switch on a phone"
   },
+  "queuePlaysFirstHint": "Right after the current song, in the order you add them",
+  "@queuePlaysFirstHint": {
+    "description": "One-line subtitle of the Queued songs play first switch on a phone"
+  },
   "queueNoDuplicatesHint": "A song added again moves instead of playing twice",
   "@queueNoDuplicatesHint": {
     "description": "One-line subtitle of the No duplicates in queue switch on a phone"
@@ -13150,6 +13440,160 @@
   "@autoHideLyricsControlsAccessibilityDescription": {
     "description": "Explains that the fullscreen lyrics switch explicitly allows auto-hide with accessible navigation active"
   },
+  "songMixerTitle": "Vocals and instruments",
+  "@songMixerTitle": {
+    "description": "Row of the player's lyrics menu that opens the mixer, and the name of the button where it opens nothing else"
+  },
+  "songPartVocals": "Vocals",
+  "@songPartVocals": {
+    "description": "Name of the slider for the singer in the mixer"
+  },
+  "songPartMusic": "Music",
+  "@songPartMusic": {
+    "description": "Name of the slider for everything but the singer in the mixer"
+  },
+  "songMixerWhole": "Whole song",
+  "@songMixerWhole": {
+    "description": "Mixer choice: singer and music as they were mixed. Short, one of three beside each other"
+  },
+  "songMixerMusicOnly": "Music only",
+  "@songMixerMusicOnly": {
+    "description": "Mixer choice: without the singer. Short, one of three beside each other"
+  },
+  "songMixerVocalsOnly": "Vocals only",
+  "@songMixerVocalsOnly": {
+    "description": "Mixer choice: without the music. Short, one of three beside each other"
+  },
+  "songMixerPreparing": "Taking the song apart",
+  "@songMixerPreparing": {
+    "description": "Shown in the mixer until the singer and the music can be turned down on their own"
+  },
+  "songMixerUnavailable": "This song can't be taken apart",
+  "@songMixerUnavailable": {
+    "description": "Shown in the mixer for a live stream or protected audio"
+  },
+  "songMixerSetting": "Mixer in the lyrics menu",
+  "@songMixerSetting": {
+    "description": "Playback setting: puts the mixer into the menu beside the lyrics"
+  },
+  "songMixerSettingHint": "Turn the singer or the music down while a song plays",
+  "@songMixerSettingHint": {
+    "description": "Subtitle of the mixer setting"
+  },
+  "songPartDrums": "Drums",
+  "@songPartDrums": {
+    "description": "Name of the slider for the drums in the mixer. Short"
+  },
+  "songPartBass": "Bass",
+  "@songPartBass": {
+    "description": "Name of the slider for the bass, the instrument, in the mixer. Short"
+  },
+  "songPartOther": "Other",
+  "@songPartOther": {
+    "description": "Name of the slider for all other instruments in the mixer. Short"
+  },
+  "songMixerSplit": "Split the music",
+  "@songMixerSplit": {
+    "description": "Button of the mixer: gives the drums, the bass and the other instruments a slider each"
+  },
+  "songMixerJoin": "One slider for the music",
+  "@songMixerJoin": {
+    "description": "Button of the mixer: joins the sliders of the instruments into one"
+  },
+  "songMixerDirection": "Slider direction",
+  "@songMixerDirection": {
+    "description": "Mixer setting: whether its sliders run sideways or up and down, with songMixerHorizontal and songMixerVertical"
+  },
+  "songMixerHorizontal": "Horizontal",
+  "@songMixerHorizontal": {
+    "description": "Choice under songMixerDirection: the sliders run sideways"
+  },
+  "songMixerVertical": "Vertical",
+  "@songMixerVertical": {
+    "description": "Choice under songMixerDirection: the sliders run up and down"
+  },
+  "songPartsTitle": "Mix the song yourself",
+  "@songPartsTitle": {
+    "description": "Title of the sheet that offers the model where nothing else can take a song apart"
+  },
+  "songPartsAddTitle": "Split the music too",
+  "@songPartsAddTitle": {
+    "description": "Title of the sheet that offers the model where the vocals and the music can already be mixed"
+  },
+  "songPartsAbout": "The singer, the drums, the bass and the rest get a slider each. That needs a model, which is downloaded once.",
+  "@songPartsAbout": {
+    "description": "Explains the model where nothing else can take a song apart"
+  },
+  "songPartsAddAbout": "The drums, the bass and the other instruments get a slider each. That needs a model, which is downloaded once.",
+  "@songPartsAddAbout": {
+    "description": "Explains the model where the vocals and the music can already be mixed"
+  },
+  "songPartsPrivate": "{size} · Your songs never leave this device",
+  "@songPartsPrivate": {
+    "description": "Under the download button. {size} is the size of the download",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "songPartsLoading": "Keep listening. The sliders open when it is done.",
+  "@songPartsLoading": {
+    "description": "In place of the explanation while the model downloads"
+  },
+  "songPartsHide": "Hide",
+  "@songPartsHide": {
+    "description": "Button that closes the sheet while the download goes on"
+  },
+  "songPartsChecking": "Checking how fast this device is",
+  "@songPartsChecking": {
+    "description": "While the downloaded model is tried"
+  },
+  "songPartsFailed": "Could not download the model. Check your connection and free space.",
+  "@songPartsFailed": {
+    "description": "The download did not finish"
+  },
+  "songPartsSlow": "This device is not fast enough for the model, so it was deleted again.",
+  "@songPartsSlow": {
+    "description": "The model was tried, and it works slower than songs play"
+  },
+  "songPartsHeader": "Parts of a song",
+  "@songPartsHeader": {
+    "description": "Heading in Settings over what can take a song apart"
+  },
+  "songPartsBuiltIn": "Vocals and music",
+  "@songPartsBuiltIn": {
+    "description": "Settings row: the system tells the vocals from the music"
+  },
+  "songPartsBuiltInInfo": "Built in, made by Apple",
+  "@songPartsBuiltInInfo": {
+    "description": "Subtitle of the row for what the system can do by itself"
+  },
+  "songPartsAll": "Vocals, drums, bass and other",
+  "@songPartsAll": {
+    "description": "Settings row: the model tells all four parts apart"
+  },
+  "songPartsNeedsModel": "Needs a model, {size}",
+  "@songPartsNeedsModel": {
+    "description": "Subtitle of the row for the model before it is downloaded",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "songPartsDelete": "Delete the model",
+  "@songPartsDelete": {
+    "description": "Button and question that remove the downloaded model"
+  },
+  "songPartsDeleteInfo": "You can download it again at any time.",
+  "@songPartsDeleteInfo": {
+    "description": "In the question before the model is removed"
+  },
+  "songPartsNote": "Offered because this device is fast enough. Your songs never leave it.",
+  "@songPartsNote": {
+    "description": "Under the rows in Settings, on devices that may use the model"
+  },
   "compactPlayer": "Compact player",
   "@compactPlayer": {
     "description": "Material player setting: idle lyrics shrink the player to a slim bar instead of hiding it"
@@ -13174,7 +13618,7 @@
   "@playerCoverStyleFullScreen": {
     "description": "Cover art style: artwork fills the top of the player"
   },
-  "playerCoverStyleFullScreenDescription": "Artwork fills the top of the player and fades into a blur. Motion artwork is always full screen in Mornye",
+  "playerCoverStyleFullScreenDescription": "Artwork fills the top of the player and fades into a blur. Motion artwork is always full screen in the Cupertino style",
   "@playerCoverStyleFullScreenDescription": {
     "description": "Subtitle of the full screen cover art style"
   },
@@ -14697,7 +15141,7 @@
   },
   "homeResetMessageNoShortcuts": "Home's sections go back to the order they came in and to showing or hiding as they did at first. What you pinned stays.",
   "@homeResetMessageNoShortcuts": {
-    "description": "Message of the Reset Home confirmation in the Mornye style, whose Home has no Shortcuts section"
+    "description": "Message of the Reset Home confirmation in the Cupertino style, whose Home has no Shortcuts section"
   },
   "homeSectionAboutShortcutsNoPins": "Quick ways into tools and collections",
   "@homeSectionAboutShortcutsNoPins": {
@@ -14814,6 +15258,22 @@
   "listeningStatsClear": "Clear listening statistics",
   "listeningStatsClearError": "Could not clear listening statistics. Please try again.",
   "listeningStatsClearDescription": "Delete all listening statistics on this device? Your music and playlists will be kept.",
+  "listeningStatsRemoveSong": "Remove from statistics",
+  "@listeningStatsRemoveSong": {
+    "description": "Menu item and dialog title: takes one song out of the listening statistics of the days shown"
+  },
+  "listeningStatsRemoveSongMessage": "Delete the listening time and plays of “{title}” ({period})? The song itself is kept.",
+  "@listeningStatsRemoveSongMessage": {
+    "description": "Question before a song leaves the listening statistics; period names the days, such as Last 7 days or 29 Dec",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "period": {
+        "type": "String"
+      }
+    }
+  },
   "libraryArtistsEmpty": "Artists appear here once you download music or scan a local library.",
   "listeningRewind": "Rewind",
   "listeningRewindDescription": "Relive the highlights of your recent weeks and months",
@@ -15025,6 +15485,14 @@
     }
   },
   "playbackPauseOnMuteDescription": "Pause at zero media volume and resume when raised. Manual pauses stay paused. Standard audio output only.",
+  "playbackPauseOnSleep": "Pause when the computer sleeps",
+  "@playbackPauseOnSleep": {
+    "description": "Switch in Settings > Playback > Automatic playback, on computers only"
+  },
+  "playbackPauseOnSleepDescription": "Also when it hibernates. The song stays paused after waking.",
+  "@playbackPauseOnSleepDescription": {
+    "description": "Description of the Pause when the computer sleeps switch; 'it' is the computer"
+  },
   "playbackOnHeadphonesConnected": "Play when headphones or a car connect",
   "playbackOnHeadphonesConnectedDescription": "Resume the current song when wired or Bluetooth headphones, or a car over Bluetooth, connect. Disconnecting pauses playback. Built-in player only.",
   "@playbackOnHeadphonesConnectedDescription": {
@@ -15603,6 +16071,7 @@
   "audioInfoPathSystem": "System mixer",
   "audioInfoPathDirect": "Direct USB, bypasses the system mixer",
   "audioInfoPathExclusive": "Exclusive output, bypasses the system mixer",
+  "audioInfoPathAndroidUsb": "Android USB, bypasses the system mixer",
   "audioInfoDecoder": "Decoder",
   "audioInfoHardware": "Hardware",
   "audioInfoSoftware": "Software",
@@ -15897,7 +16366,7 @@
   "lyricsTextPreview": "Follow every line of your favorite song",
   "lyricsBlur": "Lyrics blur",
   "@lyricsBlur": {
-    "description": "Mornye setting: how strongly lyric lines around the current one are blurred"
+    "description": "Cupertino setting: how strongly lyric lines around the current one are blurred"
   },
   "lyricsBlurSubtitle": "How much the lines around the current one soften",
   "lyricsBlurOff": "Off",
@@ -15978,13 +16447,16 @@
   "@appAnrTitle": {
     "description": "Title for an Android ANR report, distinct from a crash."
   },
-  "appAnrMessage": "A diagnostic report was saved. You can copy it and send it to the developer to help investigate.",
+  "appAnrMessage": "A diagnostic report was saved. You can share it with the developer.",
   "@appAnrMessage": {
     "description": "Message shown for an Android process exit due to an ANR."
   },
-  "appCrashMessage": "A crash report was saved. Copy it and send it to the developer to help investigate.",
+  "appCrashMessage": "A crash report was saved. You can share it with the developer.",
   "appCrashDetails": "View error and log",
   "appCrashCopy": "Copy report for developer",
+  "appCrashShareFile": "Share as .txt",
+  "appCrashSaveFile": "Save as .txt",
+  "appCrashExportFailed": "Could not export the report. Please try again.",
   "appCrashDismiss": "Dismiss",
   "appCrashCopyFailed": "Could not copy the crash report. Please try again.",
   "appCrashDismissFailed": "Could not dismiss the crash report. Please try again.",
@@ -18247,6 +18719,10 @@
   "@recognizeKeptMessage": {
     "description": "Hint when identification failed because there is no connection; what was heard can be sent again"
   },
+  "recognizeKeptShort": "Send it again when you're back online.",
+  "@recognizeKeptShort": {
+    "description": "Short form of recognizeKeptMessage for a small sheet, over the Send Again button"
+  },
   "recognizeSendAgain": "Send Again",
   "@recognizeSendAgain": {
     "description": "Button that sends what the microphone heard once more, without listening again"
@@ -19772,6 +20248,23 @@
       }
     }
   },
+  "listeningStatsHours": "{hours} h",
+  "@listeningStatsHours": {
+    "description": "Listening statistics: a full number of hours beside a line of the chart. There is little room, so use the abbreviation",
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      }
+    }
+  },
+  "listeningStatsAverage": "avg",
+  "@listeningStatsAverage": {
+    "description": "Listening statistics: beside the line of an average day in the chart, in the place of an hour label. As short as possible"
+  },
+  "listeningStatsOthers": "Others",
+  "@listeningStatsOthers": {
+    "description": "Listening statistics: all artists who are not among the three heard most, with their time together"
+  },
   "listeningStatsChart": "Listening time",
   "@listeningStatsChart": {
     "description": "Listening statistics: the chart's name for screen readers"
@@ -19901,6 +20394,15 @@
         "type": "String"
       },
       "artist": {
+        "type": "String"
+      }
+    }
+  },
+  "listeningStatsMostlySong": "Mostly {title}",
+  "@listeningStatsMostlySong": {
+    "description": "Listening statistics: the song heard longest by the artist who is chosen and named right above",
+    "placeholders": {
+      "title": {
         "type": "String"
       }
     }
@@ -21537,7 +22039,7 @@
   "@outputUsbTransfers": {
     "description": "Title: how much audio the USB bus holds ahead of time"
   },
-  "outputUsbTransfersHint": "Handed over ahead of time. Raise it if the sound crackles.",
+  "outputUsbTransfersHint": "Handed over ahead of time. Automatic adjusts itself to your phone and DAC.",
   "@outputUsbTransfersHint": {
     "description": "Under Audio on the USB bus"
   },
@@ -21618,6 +22120,22 @@
   "@lockPlayerLook": {
     "description": "Lock screen settings: which of the three looks the player has"
   },
+  "lockPlayerDesign": "Style",
+  "@lockPlayerDesign": {
+    "description": "Lock screen settings: whether the player is drawn in the app's Material or Cupertino style. A row beside 'Look', so use another word"
+  },
+  "outsideWidgetDesign": "Widget style",
+  "@outsideWidgetDesign": {
+    "description": "Notifications and widgets settings: whether the home screen widgets are drawn in the app's Material or Cupertino style"
+  },
+  "outsideDesignApp": "Same as app",
+  "@outsideDesignApp": {
+    "description": "Short button label, beside the buttons Material and Mornye: the style the app itself has"
+  },
+  "lockPlayerSwipeUp": "Swipe up to unlock",
+  "@lockPlayerSwipeUp": {
+    "description": "Lock screen player: the short line at the foot of the page"
+  },
   "lockPlayerLookClock": "Clock",
   "@lockPlayerLookClock": {
     "description": "Lock screen settings: a look with a very large time"
@@ -21693,5 +22211,923 @@
   "lockPlayerIdleAfter": "Show after",
   "@lockPlayerIdleAfter": {
     "description": "Idle screen settings: how many minutes without mouse or keyboard before it shows"
+  },
+  "mornyeEditFile": "Edit File",
+  "@mornyeEditFile": {
+    "description": "Row of a song menu that leads to the tools that change its file"
+  },
+  "mornyeEditFiles": "Edit Files",
+  "@mornyeEditFiles": {
+    "description": "Button of the bar for picked songs: a menu of the tools that change their files"
+  },
+  "mornyeSelectSongs": "Select Songs",
+  "@mornyeSelectSongs": {
+    "description": "Row of the Songs menu that starts picking songs"
+  },
+  "mornyeSelectSong": "Select",
+  "@mornyeSelectSong": {
+    "description": "Row of a song menu that starts picking songs with this one"
+  },
+  "mornyeShowFormat": "Show Format",
+  "@mornyeShowFormat": {
+    "description": "Switch in the Songs menu: names each file format after its artist"
+  },
+  "mornyeSortBy": "Sort by",
+  "@mornyeSortBy": {
+    "description": "Caption over the sort orders of the Songs menu"
+  },
+  "mornyeShowSongs": "Show",
+  "@mornyeShowSongs": {
+    "description": "Caption over the choice of which songs the Songs page lists"
+  },
+  "mornyeAllSongs": "All Songs",
+  "@mornyeAllSongs": {
+    "description": "Songs menu: lists every song, not only the downloaded or lossless ones"
+  },
+  "mornyeMoreFilters": "More Filters…",
+  "@mornyeMoreFilters": {
+    "description": "Row of the Songs menu that opens every filter"
+  },
+  "librarySortAddedNewest": "Date Added (Newest)",
+  "@librarySortAddedNewest": {
+    "description": "Library sort option - songs that came into the Library last come first"
+  },
+  "librarySortAddedOldest": "Date Added (Oldest)",
+  "@librarySortAddedOldest": {
+    "description": "Library sort option - songs that came into the Library first come first"
+  },
+  "librarySortModifiedNewest": "Date Modified (Newest)",
+  "@librarySortModifiedNewest": {
+    "description": "Library sort option - songs whose files changed last come first"
+  },
+  "librarySortModifiedOldest": "Date Modified (Oldest)",
+  "@librarySortModifiedOldest": {
+    "description": "Library sort option - songs whose files have not changed for longest come first"
+  },
+  "libraryDateModified": "Date modified",
+  "@libraryDateModified": {
+    "description": "Column of the song list: when a song file last changed"
+  },
+  "librarySortAscending": "Ascending",
+  "@librarySortAscending": {
+    "description": "How the Library's songs run, beside Duration, Quality or Favorite: lowest first"
+  },
+  "librarySortDescending": "Descending",
+  "@librarySortDescending": {
+    "description": "How the Library's songs run, beside Duration, Quality or Favorite: highest first"
+  },
+  "playerLookDesign": "Player design",
+  "@playerLookDesign": {
+    "description": "Row in Settings and in the player's menu that opens the choice of players"
+  },
+  "playerLookHoldHint": "{player} · Hold the cover in the player to change it",
+  "@playerLookHoldHint": {
+    "description": "Under Player design in Settings: the name of the player in use, and how to get to this page from the player itself",
+    "placeholders": {
+      "player": {
+        "type": "String"
+      }
+    }
+  },
+  "playerLookPlayers": "Players",
+  "@playerLookPlayers": {
+    "description": "Title of the page with the players to choose from"
+  },
+  "playerLookCustomize": "Customize",
+  "@playerLookCustomize": {
+    "description": "Button that opens a player to change its parts"
+  },
+  "playerLookUse": "Use",
+  "@playerLookUse": {
+    "description": "Button that makes the shown player the one the app uses"
+  },
+  "playerLookMine": "My {name}",
+  "@playerLookMine": {
+    "description": "Name of a player made from a ready one, for example My Turntable",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playerLookMineNumber": "My {name} {number}",
+  "@playerLookMineNumber": {
+    "description": "Name of the second and later players made from one ready player, for example My Turntable 2",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "playerLookMadeByYou": "Made by you",
+  "@playerLookMadeByYou": {
+    "description": "Line under the name of a player people put together themselves"
+  },
+  "playerLookGone": "{name} is gone",
+  "@playerLookGone": {
+    "description": "Message after a player people made was deleted",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playerLookSurprise": "Surprise me",
+  "@playerLookSurprise": {
+    "description": "Button with a die that mixes a player by chance"
+  },
+  "playerLookReset": "Reset to default",
+  "@playerLookReset": {
+    "description": "Button that makes a player or lock screen people changed look as it did at first"
+  },
+  "playerLookIsReset": "{name} is back to its default",
+  "@playerLookIsReset": {
+    "description": "Message after Reset to default, with a button to undo it",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playerLookNew": "New player",
+  "@playerLookNew": {
+    "description": "Card and menu item that start a new player from an empty page"
+  },
+  "lockLookNew": "New lock screen",
+  "@lockLookNew": {
+    "description": "Card and menu item that start a new lock screen from an empty page"
+  },
+  "lockLookNewIdle": "New idle screen",
+  "@lockLookNewIdle": {
+    "description": "As lockLookNew, for the page a computer shows while it is left alone"
+  },
+  "playerLookNewAbout": "Start from scratch",
+  "@playerLookNewAbout": {
+    "description": "Under the name of the card that starts a new player or lock screen"
+  },
+  "playerLookOwn": "My player",
+  "@playerLookOwn": {
+    "description": "Name of a player people started from an empty page; a number can follow"
+  },
+  "lockLookOwn": "My lock screen",
+  "@lockLookOwn": {
+    "description": "Name of a lock screen people started from an empty page; a number can follow"
+  },
+  "lockLookOwnIdle": "My idle screen",
+  "@lockLookOwnIdle": {
+    "description": "As lockLookOwn, for the page a computer shows while it is left alone"
+  },
+  "playerLookSampleTitle": "Song title",
+  "@playerLookSampleTitle": {
+    "description": "Stands for a song's title in a player while nothing plays"
+  },
+  "playerLookSampleArtist": "Artist",
+  "@playerLookSampleArtist": {
+    "description": "Stands for a song's artist in a player while nothing plays"
+  },
+  "playerLookNameClassic": "Classic",
+  "@playerLookNameClassic": {
+    "description": "Name of the player the app always had, and of its layout"
+  },
+  "playerLookNameTurntable": "Turntable",
+  "@playerLookNameTurntable": {
+    "description": "Name of a player, and of a cover drawn as a turntable"
+  },
+  "playerLookNameGiant": "Giant",
+  "@playerLookNameGiant": {
+    "description": "Name of a player with a very large disc"
+  },
+  "playerLookNameRecord": "Record",
+  "@playerLookNameRecord": {
+    "description": "Name of a player, and of a cover drawn as a vinyl record in its sleeve"
+  },
+  "playerLookNameWindow": "Window",
+  "@playerLookNameWindow": {
+    "description": "Name of a player with a picture of a rainy window"
+  },
+  "playerLookNameMixtape": "Mixtape",
+  "@playerLookNameMixtape": {
+    "description": "Name of a player with a cassette"
+  },
+  "playerLookNameDesk": "Desk",
+  "@playerLookNameDesk": {
+    "description": "Name of a player with pictures laid out as on a desk"
+  },
+  "playerLookNamePanel": "Panel",
+  "@playerLookNamePanel": {
+    "description": "Name of a player that takes half the page, and of its layout"
+  },
+  "playerLookNameQueue": "Queue",
+  "@playerLookNameQueue": {
+    "description": "Name of a player that shows the list of songs, and of its layout"
+  },
+  "playerLookNameSide": "Side",
+  "@playerLookNameSide": {
+    "description": "Name of a player with every control at one side, and of its layout"
+  },
+  "playerLookAboutClassic": "The cover first",
+  "@playerLookAboutClassic": {
+    "description": "Describes the Classic player"
+  },
+  "playerLookAboutTurntable": "Move the arm to seek",
+  "@playerLookAboutTurntable": {
+    "description": "Describes the Turntable player: its arm moves through the song"
+  },
+  "playerLookAboutGiant": "A disc larger than the screen",
+  "@playerLookAboutGiant": {
+    "description": "Describes the Giant player"
+  },
+  "playerLookAboutRecord": "Slides out of its sleeve as it plays",
+  "@playerLookAboutRecord": {
+    "description": "Describes the Record player"
+  },
+  "playerLookAboutWindow": "Your own picture, a clear record",
+  "@playerLookAboutWindow": {
+    "description": "Describes the Window player: a background picture and a transparent record"
+  },
+  "playerLookAboutMixtape": "A cassette and big buttons",
+  "@playerLookAboutMixtape": {
+    "description": "Describes the Mixtape player"
+  },
+  "playerLookAboutDesk": "Pictures, tape and a few words",
+  "@playerLookAboutDesk": {
+    "description": "Describes the Desk player"
+  },
+  "playerLookAboutPanel": "Half the page. The app stays in use",
+  "@playerLookAboutPanel": {
+    "description": "Describes the Panel player"
+  },
+  "playerLookAboutQueue": "The song opens in its place in the list",
+  "@playerLookAboutQueue": {
+    "description": "Describes the Queue player"
+  },
+  "playerLookAboutSide": "Every control under one thumb",
+  "@playerLookAboutSide": {
+    "description": "Describes the Side player"
+  },
+  "playerLookAboutLyrics": "The words, as large as they fit",
+  "@playerLookAboutLyrics": {
+    "description": "Describes the Lyrics player"
+  },
+  "playerLookTabLayout": "Layout",
+  "@playerLookTabLayout": {
+    "description": "Section of the player editor: how the player is arranged"
+  },
+  "playerLookTabCover": "Cover",
+  "@playerLookTabCover": {
+    "description": "Section of the player editor, and the part itself: the song's cover"
+  },
+  "playerLookTabPictures": "Pictures",
+  "@playerLookTabPictures": {
+    "description": "Section of the player editor: people's own pictures"
+  },
+  "playerLookTabTitle": "Title",
+  "@playerLookTabTitle": {
+    "description": "Section of the player editor, and the part itself: the song's title"
+  },
+  "playerLookTabTimeline": "Timeline",
+  "@playerLookTabTimeline": {
+    "description": "Section of the player editor, and the part itself: the line that shows and changes the position in the song"
+  },
+  "playerLookTabButtons": "Buttons",
+  "@playerLookTabButtons": {
+    "description": "Section of the player editor, and the part itself: previous, play and next"
+  },
+  "playerLookTabParts": "Parts",
+  "@playerLookTabParts": {
+    "description": "Section of the player editor: what else the player shows"
+  },
+  "playerLookTabColor": "Color",
+  "@playerLookTabColor": {
+    "description": "Section of the player editor: where the player's colors come from"
+  },
+  "playerLookLayoutFree": "Free",
+  "@playerLookLayoutFree": {
+    "description": "Layout in which people move every part themselves"
+  },
+  "playerLookArtVinyl": "Vinyl",
+  "@playerLookArtVinyl": {
+    "description": "Cover drawn as a large vinyl disc"
+  },
+  "playerLookArtCd": "CD",
+  "@playerLookArtCd": {
+    "description": "Cover drawn as a compact disc"
+  },
+  "playerLookArtCassette": "Cassette",
+  "@playerLookArtCassette": {
+    "description": "Cover drawn as a music cassette"
+  },
+  "playerLookArtOwn": "Your own",
+  "@playerLookArtOwn": {
+    "description": "Choice of a picture of one's own in place of every cover"
+  },
+  "playerLookSoft": "Soft",
+  "@playerLookSoft": {
+    "description": "Style of a cover or of buttons: soft, rounded corners"
+  },
+  "playerLookSharp": "Sharp",
+  "@playerLookSharp": {
+    "description": "Style of a cover: sharp corners"
+  },
+  "playerLookPrint": "Print",
+  "@playerLookPrint": {
+    "description": "Style of a cover or a picture: a photo print with a white border"
+  },
+  "playerLookBlack": "Black",
+  "@playerLookBlack": {
+    "description": "Material of a vinyl disc: black"
+  },
+  "playerLookColored": "Color",
+  "@playerLookColored": {
+    "description": "Material of a vinyl disc or a cassette: in the cover's color"
+  },
+  "playerLookClear": "Clear",
+  "@playerLookClear": {
+    "description": "Material of a vinyl disc or a cassette: transparent"
+  },
+  "playerLookPicture": "Picture",
+  "@playerLookPicture": {
+    "description": "A vinyl disc printed with the cover, and a picture people add to a player"
+  },
+  "playerLookPrinted": "Printed",
+  "@playerLookPrinted": {
+    "description": "Material of a CD: printed with the cover"
+  },
+  "playerLookSilver": "Silver",
+  "@playerLookSilver": {
+    "description": "Material of a CD: silver"
+  },
+  "playerLookDark": "Dark",
+  "@playerLookDark": {
+    "description": "Material of a cassette: dark"
+  },
+  "playerLookCream": "Cream",
+  "@playerLookCream": {
+    "description": "Material of a cassette: cream"
+  },
+  "playerLookLeft": "Left",
+  "@playerLookLeft": {
+    "description": "Text aligned left"
+  },
+  "playerLookCenter": "Center",
+  "@playerLookCenter": {
+    "description": "Text in the middle"
+  },
+  "playerLookRight": "Right",
+  "@playerLookRight": {
+    "description": "Text aligned right"
+  },
+  "playerLookPlain": "Plain",
+  "@playerLookPlain": {
+    "description": "Style of a title, of buttons or of a picture: without anything special"
+  },
+  "playerLookLight": "Light",
+  "@playerLookLight": {
+    "description": "Style of a title: thin letters"
+  },
+  "playerLookHeavy": "Heavy",
+  "@playerLookHeavy": {
+    "description": "Style of a title: very bold letters"
+  },
+  "playerLookRound": "Round",
+  "@playerLookRound": {
+    "description": "Style of a title or of buttons: round"
+  },
+  "playerLookWave": "Wave",
+  "@playerLookWave": {
+    "description": "Style of the timeline: a wave"
+  },
+  "playerLookStraight": "Straight",
+  "@playerLookStraight": {
+    "description": "Style of the timeline: a straight line"
+  },
+  "playerLookBar": "Bar",
+  "@playerLookBar": {
+    "description": "Style of the timeline: a thick bar"
+  },
+  "playerLookSound": "Sound",
+  "@playerLookSound": {
+    "description": "Style of the timeline: small bars like a sound recording"
+  },
+  "playerLookPathLine": "Line",
+  "@playerLookPathLine": {
+    "description": "Shape of the timeline: it runs straight across or down the player"
+  },
+  "playerLookPathCircle": "Circle",
+  "@playerLookPathCircle": {
+    "description": "Shape of the timeline: a circle around the record or cover"
+  },
+  "playerLookPathArc": "Half circle",
+  "@playerLookPathArc": {
+    "description": "Shape of the timeline: a half circle under the record or cover"
+  },
+  "playerLookPathEdge": "Edge",
+  "@playerLookPathEdge": {
+    "description": "Shape of the timeline: it follows the edge of the cover"
+  },
+  "playerLookNameRing": "Ring",
+  "@playerLookNameRing": {
+    "description": "Name of a player whose timeline is a circle around a record"
+  },
+  "playerLookAboutRing": "The song runs around the record",
+  "@playerLookAboutRing": {
+    "description": "Describes the Ring player"
+  },
+  "playerLookLying": "Lying",
+  "@playerLookLying": {
+    "description": "The timeline runs from side to side"
+  },
+  "playerLookRow": "Row",
+  "@playerLookRow": {
+    "description": "The buttons stand side by side"
+  },
+  "playerLookStanding": "Standing",
+  "@playerLookStanding": {
+    "description": "The timeline or the buttons run from top to bottom"
+  },
+  "playerLookLarge": "Large",
+  "@playerLookLarge": {
+    "description": "A layout with large parts, and a large timeline or large buttons"
+  },
+  "playerLookJoined": "Joined",
+  "@playerLookJoined": {
+    "description": "Style of buttons: joined into one shape"
+  },
+  "playerLookColorCover": "From cover",
+  "@playerLookColorCover": {
+    "description": "The player takes its colors from the song's cover"
+  },
+  "playerLookColorStrong": "Strong",
+  "@playerLookColorStrong": {
+    "description": "The whole player in a strong color of the cover"
+  },
+  "playerLookColorApp": "App",
+  "@playerLookColorApp": {
+    "description": "The player has the app's own colors"
+  },
+  "playerLookColorNeutral": "Neutral",
+  "@playerLookColorNeutral": {
+    "description": "The player in greys"
+  },
+  "playerLookColorPicture": "From picture",
+  "@playerLookColorPicture": {
+    "description": "The player takes its colors from one's own picture"
+  },
+  "playerLookPartShuffle": "Shuffle",
+  "@playerLookPartShuffle": {
+    "description": "A part of the player: the shuffle button"
+  },
+  "playerLookPartRepeat": "Repeat",
+  "@playerLookPartRepeat": {
+    "description": "A part of the player: the repeat button"
+  },
+  "playerLookPartVolume": "Volume bar",
+  "@playerLookPartVolume": {
+    "description": "A part of the player: the bar that sets the volume"
+  },
+  "playerLookPartLyricLine": "Lyric line",
+  "@playerLookPartLyricLine": {
+    "description": "A part of the player: the line that is being sung"
+  },
+  "playerLookPartNextSong": "Next song",
+  "@playerLookPartNextSong": {
+    "description": "A part of the player: the song that plays next"
+  },
+  "playerLookPartQuality": "Quality",
+  "@playerLookPartQuality": {
+    "description": "A part of the player: the song's sound format"
+  },
+  "playerLookPartSmallButtons": "Small buttons",
+  "@playerLookPartSmallButtons": {
+    "description": "A part of the player: the row with lyrics, shuffle, repeat and others"
+  },
+  "playerLookLeftHand": "Left hand",
+  "@playerLookLeftHand": {
+    "description": "Puts the controls of the Side layout on the left"
+  },
+  "playerLookRightHand": "Right hand",
+  "@playerLookRightHand": {
+    "description": "Puts the controls of the Side layout on the right"
+  },
+  "playerLookMoveParts": "Move parts",
+  "@playerLookMoveParts": {
+    "description": "Opens the larger view in which parts are dragged, and its title"
+  },
+  "playerLookBackground": "Background",
+  "@playerLookBackground": {
+    "description": "Uses a picture behind the whole player"
+  },
+  "playerLookSticker": "Sticker",
+  "@playerLookSticker": {
+    "description": "Lays a picture on the player; also a style with a white rim"
+  },
+  "playerLookOnCover": "On the cover",
+  "@playerLookOnCover": {
+    "description": "Uses a picture in place of every song's cover"
+  },
+  "playerLookFade": "Fade",
+  "@playerLookFade": {
+    "description": "Slider: how far the background picture fades into the page"
+  },
+  "playerLookBlur": "Blur",
+  "@playerLookBlur": {
+    "description": "Slider: how blurred the background picture is"
+  },
+  "playerLookSize": "Size",
+  "@playerLookSize": {
+    "description": "Slider: how large the background picture is"
+  },
+  "playerLookTinted": "Tinted",
+  "@playerLookTinted": {
+    "description": "Draws the background picture in the player's color"
+  },
+  "playerLookBackgroundHint": "Fills the page behind the player",
+  "@playerLookBackgroundHint": {
+    "description": "Explains the Background choice before a picture is chosen"
+  },
+  "playerLookStickerHint": "Tap a picture to put it on the player",
+  "@playerLookStickerHint": {
+    "description": "Explains the Sticker choice before a picture is chosen"
+  },
+  "playerLookOnCoverHint": "Takes the place of the song's cover, on a record too",
+  "@playerLookOnCoverHint": {
+    "description": "Explains the On the cover choice"
+  },
+  "playerLookSongCover": "The song's own cover",
+  "@playerLookSongCover": {
+    "description": "Goes back from one's own picture to the covers of the songs"
+  },
+  "playerLookTaped": "Taped",
+  "@playerLookTaped": {
+    "description": "Style of a picture on the player: held by a strip of tape"
+  },
+  "playerLookLabel": "Label",
+  "@playerLookLabel": {
+    "description": "Style of words on the player: an embossed label"
+  },
+  "playerLookPaper": "Paper",
+  "@playerLookPaper": {
+    "description": "Style of words on the player: a torn piece of paper"
+  },
+  "playerLookWords": "Words",
+  "@playerLookWords": {
+    "description": "A few words of one's own on the player"
+  },
+  "playerLookAddWords": "Add words",
+  "@playerLookAddWords": {
+    "description": "Button that puts a few words on the player"
+  },
+  "playerLookEditWords": "Edit words",
+  "@playerLookEditWords": {
+    "description": "Button that changes words on the player"
+  },
+  "playerLookYourWords": "Your words",
+  "@playerLookYourWords": {
+    "description": "Title of the dialog in which words for the player are written"
+  },
+  "playerLookToFront": "To front",
+  "@playerLookToFront": {
+    "description": "Puts a part over all others"
+  },
+  "playerLookToBack": "To back",
+  "@playerLookToBack": {
+    "description": "Puts a part under all others"
+  },
+  "playerLookTurn": "Turn",
+  "@playerLookTurn": {
+    "description": "Turns a part of the player"
+  },
+  "playerLookAlign": "Align",
+  "@playerLookAlign": {
+    "description": "Changes the title between left, middle and right"
+  },
+  "playerLookStyle": "Style",
+  "@playerLookStyle": {
+    "description": "Goes from moving a part back to its styles"
+  },
+  "playerLookFreeHint": "Choose Free to move the parts",
+  "@playerLookFreeHint": {
+    "description": "Message when a part is dragged in a layout with fixed places"
+  },
+  "playerLookDragHint": "Drag any part. Pull its corner to make it larger",
+  "@playerLookDragHint": {
+    "description": "Line under the player while it is changed on a tablet"
+  },
+  "playerLookDragHintWheel": "Drag any part. Pull its corner to make it larger, or turn the wheel",
+  "@playerLookDragHintWheel": {
+    "description": "Line under the player while it is changed on a computer with a mouse"
+  },
+  "playerLookPictureFailed": "This picture could not be opened",
+  "@playerLookPictureFailed": {
+    "description": "Message when a chosen picture cannot be read"
+  },
+  "playerLookShareTitle": "Share this player",
+  "@playerLookShareTitle": {
+    "description": "Button and title of the dialog that saves a player people made as a file for someone else"
+  },
+  "playerLookMaker": "Made by",
+  "@playerLookMaker": {
+    "description": "Label of the field for the name of the person who made a player, before it is shared"
+  },
+  "playerLookMadeBy": "Made by {name}",
+  "@playerLookMadeBy": {
+    "description": "Line under the name of a player that someone else made",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playerLookFromFile": "From a file",
+  "@playerLookFromFile": {
+    "description": "Line under the name of a player that came from a file which does not say who made it"
+  },
+  "playerLookSharePictures": "Your pictures go with it",
+  "@playerLookSharePictures": {
+    "description": "Note before a player is shared: the file holds the person's own pictures too"
+  },
+  "playerLookOpenFile": "Open a player file",
+  "@playerLookOpenFile": {
+    "description": "Menu item that adds a player someone shared as a file"
+  },
+  "playerLookFileFailed": "There is no player in this file",
+  "@playerLookFileFailed": {
+    "description": "Message when an opened file holds no player design or is damaged"
+  },
+  "playerLookFileNewer": "This player needs a newer version of Mornye",
+  "@playerLookFileNewer": {
+    "description": "Message when a shared player was made with a newer version of the app"
+  },
+  "playerLookKept": "{name} is added. You can use it in the Material style.",
+  "@playerLookKept": {
+    "description": "Message after a player file was opened while the Cupertino style is on, which cannot show it. Material is the name of the other style",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "lockLooks": "Lock screens",
+  "@lockLooks": {
+    "description": "Title of the page with the lock screens to choose from"
+  },
+  "lockLooksIdle": "Idle screens",
+  "@lockLooksIdle": {
+    "description": "Title of the page with the screens a computer shows while nobody uses it"
+  },
+  "lockLookNameDial": "Dial",
+  "@lockLookNameDial": {
+    "description": "Name of a lock screen whose record is a clock with hands"
+  },
+  "lockLookNameBedside": "Bedside",
+  "@lockLookNameBedside": {
+    "description": "Name of a lock screen with a flip clock, as on a bedside table"
+  },
+  "lockLookNameFill": "Fill",
+  "@lockLookNameFill": {
+    "description": "Name of a lock screen whose digits fill up while the song plays"
+  },
+  "lockLookNameBoard": "Board",
+  "@lockLookNameBoard": {
+    "description": "Name of a lock screen with the dots of an old bus or station sign"
+  },
+  "lockLookAboutClock": "The cover shows through the time",
+  "@lockLookAboutClock": {
+    "description": "Line under the name of the lock screen Clock"
+  },
+  "lockLookAboutCover": "The song runs along the edge of its cover",
+  "@lockLookAboutCover": {
+    "description": "Line under the name of the lock screen Cover"
+  },
+  "lockLookAboutLyrics": "The line being sung, as large as it fits",
+  "@lockLookAboutLyrics": {
+    "description": "Line under the name of the lock screen Lyrics"
+  },
+  "lockLookAboutRecord": "A record right under the time",
+  "@lockLookAboutRecord": {
+    "description": "Line under the name of the lock screen Record"
+  },
+  "lockLookAboutWindow": "Your own picture behind a thin clock",
+  "@lockLookAboutWindow": {
+    "description": "Line under the name of the lock screen Window"
+  },
+  "lockLookAboutDial": "The record is the clock",
+  "@lockLookAboutDial": {
+    "description": "Line under the name of the lock screen Dial"
+  },
+  "lockLookAboutBedside": "A flip clock, a calendar and a cassette",
+  "@lockLookAboutBedside": {
+    "description": "Line under the name of the lock screen Bedside"
+  },
+  "lockLookAboutTubes": "Glowing wires in glass, for the night",
+  "@lockLookAboutTubes": {
+    "description": "Line under the name of the lock screen Tubes"
+  },
+  "lockLookAboutFill": "The digits fill up as the song plays",
+  "@lockLookAboutFill": {
+    "description": "Line under the name of the lock screen Fill"
+  },
+  "lockLookAboutBoard": "Dots that turn over, as on a bus",
+  "@lockLookAboutBoard": {
+    "description": "Line under the name of the lock screen Board"
+  },
+  "lockLookAboutDesk": "The time behind the things on a desk",
+  "@lockLookAboutDesk": {
+    "description": "Line under the name of the lock screen Desk"
+  },
+  "lockLookFaceTall": "Tall",
+  "@lockLookFaceTall": {
+    "description": "A clock with tall, narrow digits"
+  },
+  "lockLookFaceFlip": "Flip",
+  "@lockLookFaceFlip": {
+    "description": "A clock with cards that fall over"
+  },
+  "lockLookFaceTubes": "Tubes",
+  "@lockLookFaceTubes": {
+    "description": "A clock of glass tubes with glowing digits; also the name of a lock screen"
+  },
+  "lockLookFaceDots": "Dots",
+  "@lockLookFaceDots": {
+    "description": "A clock whose digits are made of dots"
+  },
+  "lockLookFaceHands": "Hands",
+  "@lockLookFaceHands": {
+    "description": "A clock with hands"
+  },
+  "lockLookWarm": "Warm",
+  "@lockLookWarm": {
+    "description": "Color of glowing digits: the warm orange of real tubes"
+  },
+  "lockLookDialMarks": "Marks",
+  "@lockLookDialMarks": {
+    "description": "Lines around a clock with hands"
+  },
+  "lockLookDialNumbers": "Numbers",
+  "@lockLookDialNumbers": {
+    "description": "Numbers around a clock with hands"
+  },
+  "lockLookDialOnly": "Hands only",
+  "@lockLookDialOnly": {
+    "description": "A clock with hands and nothing around them"
+  },
+  "lockLookDateLong": "Long",
+  "@lockLookDateLong": {
+    "description": "The date written in full"
+  },
+  "lockLookDateShort": "Short",
+  "@lockLookDateShort": {
+    "description": "The date in short"
+  },
+  "lockLookDateSheet": "Calendar",
+  "@lockLookDateSheet": {
+    "description": "The date as the sheet of a calendar"
+  },
+  "lockLookOneLine": "One line",
+  "@lockLookOneLine": {
+    "description": "The clock's digits stand in one line"
+  },
+  "lockLookTwoLines": "Two lines",
+  "@lockLookTwoLines": {
+    "description": "The clock's hours stand over the minutes"
+  },
+  "lockLookThickness": "Thickness",
+  "@lockLookThickness": {
+    "description": "Name of a slider for how thick the clock's digits are"
+  },
+  "lockLookPageLyrics": "Lyrics on the page",
+  "@lockLookPageLyrics": {
+    "description": "Part of a lock screen: the lyrics always show on it"
+  },
+  "lockLookCrowded": "Little room is left. Move or shrink a part",
+  "@lockLookCrowded": {
+    "description": "Message when a new part covers others because nothing is free"
+  },
+  "lockLookBackgroundHint": "Fills the page behind everything else",
+  "@lockLookBackgroundHint": {
+    "description": "Hint before a picture is chosen as the background of a lock screen"
+  },
+  "lockLookStickerHint": "Tap a picture to put it on the page",
+  "@lockLookStickerHint": {
+    "description": "Hint before a picture is put on a lock screen"
+  },
+  "lockLookShareTitle": "Share this design",
+  "@lockLookShareTitle": {
+    "description": "Button and title of the dialog that saves a lock screen people made as a file for someone else"
+  },
+  "lockLookOpenFile": "Open a design file",
+  "@lockLookOpenFile": {
+    "description": "Menu item that adds a lock screen or a player someone shared as a file"
+  },
+  "lockLookNotHere": "This is a lock screen. It works on Android and on computers.",
+  "@lockLookNotHere": {
+    "description": "Message when a shared lock screen is opened on an iPhone or a TV, which cannot show it"
+  },
+  "wordTimingTitle": "Word by word",
+  "@wordTimingTitle": {
+    "description": "Lyrics menu row, page title and settings row: lyrics that light up each word as it is sung, found by listening to the song"
+  },
+  "wordTimingAbout": "These lyrics light up a whole line at a time. Mornye can listen to the song on this device and find when each word is sung.",
+  "@wordTimingAbout": {
+    "description": "What the word by word page offers, for lyrics that only have line times"
+  },
+  "wordTimingBusy": "Keep listening. The words light up by themselves as soon as they are ready.",
+  "@wordTimingBusy": {
+    "description": "Shown while the language is downloaded or the song is listened to"
+  },
+  "wordTimingListening": "Listening to the song",
+  "@wordTimingListening": {
+    "description": "Progress: the app itself listens to the song to time its words"
+  },
+  "wordTimingDownloading": "Downloading, {percent}%",
+  "@wordTimingDownloading": {
+    "description": "Progress of the language download on the lyrics menu row",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "wordTimingDone": "Timed on this device",
+  "@wordTimingDone": {
+    "description": "Under the word by word switch of a song whose words were timed here"
+  },
+  "wordTimingMissed": "Could not follow the voice. Nothing was changed.",
+  "@wordTimingMissed": {
+    "description": "The sung voice did not match the lyrics, so the lyrics stay as they were"
+  },
+  "wordTimingDownloadFailed": "Could not download the language. Check your connection and free space.",
+  "@wordTimingDownloadFailed": {
+    "description": "The language download failed"
+  },
+  "wordTimingSongFailed": "Could not read this song. Nothing was changed.",
+  "@wordTimingSongFailed": {
+    "description": "The song's file could not be opened or decoded"
+  },
+  "wordTimingSongLanguage": "Language of the song",
+  "@wordTimingSongLanguage": {
+    "description": "Row that shows and picks the language the song is sung in"
+  },
+  "wordTimingListen": "Listen to the song",
+  "@wordTimingListen": {
+    "description": "Button that has the app listen to the song and time its words"
+  },
+  "wordTimingAuto": "Time songs as they play",
+  "@wordTimingAuto": {
+    "description": "Switch: time the words of every song that plays"
+  },
+  "wordTimingAutoInfo": "When their lyrics only follow whole lines",
+  "@wordTimingAutoInfo": {
+    "description": "Under the switch: only songs whose lyrics have line times and no word times"
+  },
+  "wordTimingLanguages": "Languages",
+  "@wordTimingLanguages": {
+    "description": "Header over the languages that can be downloaded to time words"
+  },
+  "wordTimingMoreLanguages": "More languages",
+  "@wordTimingMoreLanguages": {
+    "description": "Row that opens the rest of the languages"
+  },
+  "wordTimingOnDevice": "{size} on this device",
+  "@wordTimingOnDevice": {
+    "description": "Room a downloaded language takes, such as 36.9 MB",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "wordTimingDownloadLanguage": "Download {name}",
+  "@wordTimingDownloadLanguage": {
+    "description": "Tooltip and spoken label of a language's download button",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "wordTimingDeleteLanguage": "Delete {name}",
+  "@wordTimingDeleteLanguage": {
+    "description": "Tooltip of a downloaded language's delete button, and the question's title",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "wordTimingDeleteInfo": "Songs that are already timed stay timed.",
+  "@wordTimingDeleteInfo": {
+    "description": "Under the question whether to delete a downloaded language"
+  },
+  "wordTimingSettingsInfo": "Find when each word is sung",
+  "@wordTimingSettingsInfo": {
+    "description": "Under the word by word row of the lyrics settings"
+  },
+  "wordTimingSample": "Every word, right when it is sung",
+  "@wordTimingSample": {
+    "description": "Sentence drawn in the picture, whose words light up one after another"
   }
 }

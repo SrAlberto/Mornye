@@ -29,6 +29,10 @@ import 'package:mornye/widgets/sheet_pages.dart';
 // Every dialog caller can reach the prompt sheet and its progress block.
 export 'package:mornye/widgets/prompt_sheet.dart';
 
+/// A Mornye dialog holds words to read, so the page behind it is only a hint
+/// of color, never letters.
+const double _mornyeTint = 0.92;
+
 /// Dialog presentation follows the selected design, including on Android.
 Future<T?> showAppDialog<T>({
   required BuildContext context,
@@ -73,6 +77,33 @@ Route<T> appDialogRoute<T>({
         themes.wrap(SafeArea(child: Builder(builder: builder))),
     barrierDismissible: barrierDismissible,
   );
+}
+
+/// Lets a control that was just pressed show the question its action asks
+/// beside itself instead of in a dialog.
+abstract final class AnchoredQuestion {
+  static Future<bool?> Function(SheetQuestionPage question)? _open;
+
+  /// Runs [action]; the first question it asks goes to [open].
+  static Future<void> during(
+    Future<bool?> Function(SheetQuestionPage question) open,
+    VoidCallback action,
+  ) async {
+    _open = open;
+    try {
+      // Actions are typed void; most still hand back the work they started.
+      final Object? work = Function.apply(action, const []);
+      if (work is Future<Object?>) await work;
+    } finally {
+      if (identical(_open, open)) _open = null;
+    }
+  }
+
+  static Future<bool?>? _take(SheetQuestionPage question) {
+    final open = _open;
+    _open = null;
+    return open?.call(question);
+  }
 }
 
 /// Asks a yes/no question: the cancel action pops false, the confirm action
@@ -125,7 +156,8 @@ Future<bool> showAppConfirmDialog(
   // Asked by a row of a menu or by a page of a sheet, it is the card that
   // sheet becomes. A menu beside its row asks it in there.
   if (SheetPagesController.takeQuestion(question) ??
-          SheetFlow.confirm(context, question)
+          SheetFlow.confirm(context, question) ??
+          AnchoredQuestion._take(question)
       case final answer?) {
     return await answer ?? false;
   }
@@ -169,6 +201,8 @@ class AppDialogSurface extends StatelessWidget {
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: mornye
             ? MornyeGlassPanel.overlay(
+                refracts: false,
+                tintOpacity: _mornyeTint,
                 child: SingleChildScrollView(child: child),
               )
             : child,
@@ -417,6 +451,8 @@ class AppAlertDialog extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 320),
         child: MornyeGlassPanel.overlay(
+          refracts: false,
+          tintOpacity: _mornyeTint,
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(

@@ -7,6 +7,8 @@ import 'package:mornye/screens/settings/profile/profile_figures.dart';
 import 'package:mornye/screens/settings/profile/profile_motion.dart';
 import 'package:mornye/screens/settings/profile/profile_plan.dart';
 import 'package:mornye/screens/settings/profile/profile_ring.dart';
+import 'package:mornye/widgets/motion/material_motion_route.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 
 /// The ring, the photo in it and the name, over the page. They leave more
 /// slowly than the page scrolls, and the photo and the name end in the bar.
@@ -26,6 +28,9 @@ class ProfileHead extends StatefulWidget {
     required this.nameEnd,
     required this.photo,
   });
+
+  /// How the bar and its frost come and go while the page covers Settings.
+  static const barFade = OpeningRamp(.5, .9);
 
   final ProfilePlan plan;
   final ProfileMotion motion;
@@ -173,6 +178,26 @@ class _ProfileHeadState extends State<ProfileHead> {
             fit: StackFit.expand,
             clipBehavior: Clip.none,
             children: [
+              // The page passes under the bar, with the ring and the name.
+              if (!widget.plan.beside)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  height: widget.plan.bar + 28,
+                  child: TopBarFrost(
+                    presence: widget.opening.drive(ProfileHead.barFade),
+                    follow: (
+                      changes: _travel,
+                      read: () =>
+                          ((widget.scrolled.value -
+                                      widget.plan.middle.dy +
+                                      150) /
+                                  60)
+                              .clamp(0.0, 1.0),
+                    ),
+                  ),
+                ),
               CustomPaint(
                 painter: _HeadPainter(
                   this,
@@ -289,32 +314,8 @@ class _HeadPainter extends CustomPainter {
     final edited = motion.edited.value;
     final dock = plan.portrait(scroll, edited).dock;
     final place = head.place();
-    if (!plan.beside) _paintBar(canvas, size, scroll, open);
     _paintRing(canvas, place.at, place.radius, open, edited, dock);
     _paintName(canvas, size, scroll, open, edited, dock);
-  }
-
-  /// The page fades out under the bar.
-  void _paintBar(Canvas canvas, Size size, double scroll, double open) {
-    final shown = _part((scroll - plan.middle.dy + 150) / 60) * _part(open);
-    if (shown <= 0) return;
-    final surface = head._ink!.scheme.surface;
-    final solid = plan.bar + 32;
-    final bounds = Rect.fromLTWH(0, 0, size.width, solid + 22);
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: [0, solid / bounds.height, 1],
-          colors: [
-            surface.withValues(alpha: shown),
-            surface.withValues(alpha: shown),
-            surface.withValues(alpha: 0),
-          ],
-        ).createShader(bounds),
-    );
   }
 
   void _paintRing(

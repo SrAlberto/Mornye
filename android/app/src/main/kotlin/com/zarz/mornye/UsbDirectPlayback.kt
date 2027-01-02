@@ -15,6 +15,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import com.mornye.backend.UsbDelivery
 import com.mornye.backend.UsbDirectOutput
 import com.mornye.backend.UsbOutputFormat
 import com.mornye.backend.UsbHardwareVolume
@@ -34,7 +35,19 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
     private val wakeLock = context.getSystemService(PowerManager::class.java)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mornye:UsbDirect")
     private val permissionAction = "${context.packageName}.USB_AUDIO_PERMISSION"
-    private data class Permission(val device: UsbDevice, val call: MethodCall, val revision: Int, val done: (Any?, String?) -> Unit)
+    private class Permission(
+        val device: UsbDevice,
+        val call: MethodCall,
+        val revision: Int,
+        val done: (Any?, String?) -> Unit,
+    ) {
+        var protectVolume = call.method == "prepare"
+
+        fun denied(reason: String) {
+            if (protectVolume) done(mapOf("reason" to "software_volume_failed", "fatal" to true), null)
+            else done(mapOf("reason" to reason), null)
+        }
+    }
     private var permission: Permission? = null
     @Volatile private var revision = 0
     @Volatile private var output: UsbDirectOutput? = null
@@ -58,13 +71,31 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
     private var baseUs = 0L
     private var durationUs = 0L
     private var writtenFrames = 0L
-    // USB delivery counters last sent to the app log.
-    private var reportedLost = 0L
-    private var reportedDrains = 0L
+    // What the driver last reported to the app log.
+    private var reported: UsbDelivery? = null
     private var deliveryReadAt = 0L
+    // How much audio each DAC takes on this phone's bus, found while playing
+    // and kept, so that a stop or a gap happens once and not in every song.
+    private val queues = context.getSharedPreferences("usb_direct_queue", Context.MODE_PRIVATE)
+    private var queueKey: String? = null
+    private var queueChosen = false
     private var pausedPositionUs = 0L
     private var needsSeek = false
     private var allowFixedVolume = false
+    // Accessed only on the source worker. An attachment keeps its level
+    // between songs even when the dongle has no serial number.
+    private val volumeProfiles = mutableMapOf<Int, UsbSoftwareVolume>()
+    private val softwareVolume get() = deviceId?.let(volumeProfiles::get)?.takeIf { it.enabled }
+    private val volumePrefs by lazy { context.getSharedPreferences("usb_pcm_volume", Context.MODE_PRIVATE) }
+
+    private fun profile(device: UsbDevice): UsbSoftwareVolume = volumeProfiles.getOrPut(device.deviceId) {
+        UsbSoftwareVolume.load(volumePrefs, device)
+    }
+
+    private fun mayUseSoftwareVolume(device: UsbDevice): Boolean = runCatching {
+        UsbSoftwareVolume.mayApply(volumePrefs.all.keys, device.vendorId, device.productId)
+    }.getOrDefault(true)
+
     // The level each DAC last played at once the user set one, and when the
     // app last let go of that DAC: a reopen right after is a track change.
     private val deviceVolumes = mutableMapOf<Int, Double>()
@@ -93,7 +124,12 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 // Plugging the DAC in again asks for access again.
                 declinedDevices.remove(device.declineKey())
+                permission?.takeIf { it.device.deviceId == device.deviceId }?.let {
+                    permission = null
+                    it.denied("no_usb")
+                }
                 worker.post {
+                    volumeProfiles.remove(device.deviceId)
                     deviceVolumes.remove(device.deviceId)
                     deviceReleases.remove(device.deviceId)
                     deviceOriginals.remove(device.deviceId)
@@ -106,10 +142,13 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                 if (intent.getIntExtra("revision", -1) != request.revision) return
                 permission = null
                 if (request.revision != revision) { request.done(mapOf("reason" to "cancelled"), null); return }
-                if (manager.hasPermission(device)) prepare(request)
-                else {
+                if (manager.hasPermission(device)) {
+                    declinedDevices.remove(device.declineKey())
+                    if (request.call.method == "volumeProfile") volumeProfile(request.call, request.done, canPrompt = false)
+                    else prepare(request)
+                } else {
                     declinedDevices += device.declineKey()
-                    request.done(mapOf("reason" to "permission_declined"), null)
+                    request.denied("permission_declined")
                 }
             }
         }
@@ -122,6 +161,10 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
     }
 
     fun command(call: MethodCall, done: (Any?, String?) -> Unit) {
+        if (call.method == "volumeProfile" || call.method == "setSoftwareVolume") {
+            volumeProfile(call, done)
+            return
+        }
         if (call.method == "forgetPermissionDenial") {
             declinedDevices.clear()
             done(null, null)
@@ -134,29 +177,30 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
         }
         if (call.method == "prepare") {
             worker.post { closeSource() }
-            val device = manager.deviceList.values.sortedBy { it.deviceId }.firstOrNull { candidate ->
-                (0 until candidate.interfaceCount).any {
-                    candidate.getInterface(it).interfaceClass == 1 && candidate.getInterface(it).interfaceSubclass == 2
-                }
-            }
+            val device = UsbOutputEvents.directDevice(manager)
             if (device == null) {
                 worker.post { done(mapOf("reason" to "no_usb"), null) }
                 return
             }
             val request = Permission(device, call, revision, done)
             if (manager.hasPermission(device)) prepare(request)
-            else if (device.declineKey() in declinedDevices) {
-                // Turning Direct USB off and on, or replugging, asks again.
-                worker.post { done(mapOf("reason" to "permission_declined"), null) }
-            }
-            else worker.post {
-                // A file Direct USB cannot play says why without a permission prompt.
-                val failure = probeFailure(call.argument<String>("path"))
-                main.post {
-                    when {
-                        request.revision != revision -> done(mapOf("reason" to "cancelled"), null)
-                        failure != null -> done(failure, null)
-                        else -> requestPermission(request)
+            else {
+                // Reserve the prompt while probing too. Settings cannot
+                // supersede a playback request or open a duplicate prompt.
+                permission = request
+                val declined = device.declineKey() in declinedDevices
+                worker.post {
+                    val protect = mayUseSoftwareVolume(device)
+                    val failure = if (protect || declined) null else probeFailure(call.argument<String>("path"))
+                    main.post check@{
+                        if (permission !== request) return@check
+                        permission = null
+                        request.protectVolume = protect
+                        when {
+                            declined -> request.denied("permission_declined")
+                            failure != null -> done(failure, null)
+                            else -> requestPermission(request)
+                        }
                     }
                 }
             }
@@ -174,16 +218,25 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                         failed -> "route_changed"
                         output == null -> "idle"
                         playing -> "active"
-                        !requireNotNull(output).volume().available && !allowFixedVolume -> "volume_unavailable"
+                        volumeBlocked(requireNotNull(output).volume()) -> "volume_unavailable"
                         else -> "ready"
                     })
                     "volume" -> {
                         require(call.argument<Int>("token") == token) { "Stale volume request" }
                         val audio = requireNotNull(output)
                         val db = call.argument<Number>("db")?.toDouble()
-                        val value = if (db == null) audio.volume() else audio.setVolume(db)
-                        if (db != null && value.available) deviceId?.let { deviceVolumes[it] = value.currentDb }
-                        volumeMap(value)
+                        val software = softwareVolume
+                        if (db != null) {
+                            check((call.argument<Boolean>("software") == true) == (software != null)) {
+                                "Volume control changed"
+                            }
+                            if (software != null) software.change(db, audio::setPcmVolume)
+                            else {
+                                val value = audio.setVolume(db)
+                                if (value.available) deviceId?.let { deviceVolumes[it] = value.currentDb }
+                            }
+                        }
+                        volumeMap(audio.volume())
                     }
                     "stop" -> { closeSource(); null }
                     else -> error("Unknown USB command")
@@ -193,17 +246,77 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
         }
     }
 
+    /** The UI sees only the attachment ID. A late toggle cannot target a new song or DAC. */
+    private fun volumeProfile(call: MethodCall, done: (Any?, String?) -> Unit, canPrompt: Boolean = true) {
+        val device = UsbOutputEvents.directDevice(manager, deviceId.takeIf { output != null })
+        val expected = call.argument<Int>("deviceId")
+        if (device == null || (expected != null && expected != device.deviceId)) {
+            done(mapOf("reason" to "no_usb"), null)
+            return
+        }
+        if (!manager.hasPermission(device)) {
+            if (canPrompt && call.method == "volumeProfile" && call.argument<Boolean>("request") == true &&
+                permission == null && output == null
+            ) {
+                requestPermission(Permission(device, call, ++revision, done))
+            } else {
+                worker.post {
+                    done(mapOf("deviceId" to device.deviceId, "access" to false,
+                        "software" to mayUseSoftwareVolume(device)), null)
+                }
+            }
+            return
+        }
+        val requestedAt = revision
+        worker.post {
+            try {
+                check(requestedAt == revision && manager.hasPermission(device)) { "USB output changed" }
+                val profile = profile(device)
+                val audio = output
+                if (call.method == "setSoftwareVolume") {
+                    check(expected == device.deviceId && (audio == null || deviceId == expected)) { "DAC changed" }
+                    check(call.argument<Int>("token") == audio?.let { token }) { "Track changed" }
+                    if (audio != null && format?.encoding != "pcm") {
+                        done(mapOf("reason" to "software_volume_dsd"), null)
+                        return@post
+                    }
+                    val db = call.argument<Number>("db")?.toDouble()
+                    if (db != null) {
+                        // An idle slider must never take over a live output.
+                        check(audio == null && profile.enabled) { "Volume control changed" }
+                        profile.change(db) {}
+                    } else {
+                        val on = requireNotNull(call.argument<Boolean>("enabled"))
+                        if (!on && playing) {
+                            done(mapOf("reason" to "pause_required"), null)
+                            return@post
+                        }
+                        profile.select(on, playing) { level -> audio?.setPcmVolume(level) }
+                        deviceVolumes.remove(device.deviceId)
+                    }
+                }
+                done(buildMap<String, Any> {
+                    put("deviceId", device.deviceId)
+                    put("access", true)
+                    put("software", profile.enabled)
+                    if (audio != null) put("volume", volumeMap(audio.volume()))
+                    else if (profile.enabled) put("volume", profile.control(device.deviceId))
+                }, null)
+            } catch (error: Exception) { done(null, error.message ?: "DAC settings unavailable") }
+        }
+    }
+
     private fun requestPermission(request: Permission) {
         permission = request
         val flags = PendingIntent.FLAG_CANCEL_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val intent = PendingIntent.getBroadcast(context, request.revision, Intent(permissionAction).setPackage(context.packageName).putExtra("revision", request.revision), flags)
         try { manager.requestPermission(request.device, intent) }
-        catch (error: Exception) { permission = null; request.done(mapOf("reason" to "permission_denied"), null) }
+        catch (error: Exception) { permission = null; request.denied("permission_denied") }
         main.postDelayed({
             if (permission === request) {
                 permission = null
                 declinedDevices += request.device.declineKey()
-                request.done(mapOf("reason" to "permission_denied"), null)
+                request.denied("permission_denied")
             }
         }, 60000)
     }
@@ -222,7 +335,7 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
     private fun probeFailure(path: String?): Map<String, Any>? {
         if (path == null) return null
         return try {
-            if (!DsdSource.isDsd(path)) UsbPcmSource.probe(path, decodeCompressed = true)
+            if (!DsdSource.isDsd(path)) UsbPcmSource.probe(path, UsbDirectFormats.DIRECT_DECODE)
             null
         } catch (error: Exception) {
             if (error !is UsbDirectException && (error !is IOException || error is FileNotFoundException)) null
@@ -261,6 +374,8 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
     private fun prepare(request: Permission) {
         worker.post {
             var isDsd = false
+            // If a saved level cannot be read, do not risk unattenuated output.
+            var software = true
             var stage = Stage.SOURCE
             var info: UsbSourceInfo? = null
             var requestedBits = 0
@@ -269,6 +384,8 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                 closeSource()
                 token = request.call.argument<Int>("token") ?: 0
                 allowFixedVolume = request.call.argument<Boolean>("allowFixedVolume") == true
+                val level = profile(request.device)
+                software = level.enabled
                 val path = requireNotNull(request.call.argument<String>("path"))
                 val tuning = OutputTuning(request.call.argument("tuning"))
                 // Bounds priming a compressed decoder before the device opens.
@@ -276,8 +393,13 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                 isDsd = DsdSource.isDsd(path)
                 dsd = DsdSource.open(path)
                 isDsd = isDsd || dsd != null
+                if (isDsd && software) {
+                    closeSource()
+                    request.done(mapOf("reason" to "software_volume_dsd", "fatal" to true), null)
+                    return@post
+                }
                 if (isDsd) requireNotNull(dsd) { "DSD decoder unavailable" }
-                if (!isDsd) pcm = UsbPcmSource(path, decodeCompressed = true, deadline = deadline)
+                if (!isDsd) pcm = UsbPcmSource(path, UsbDirectFormats.DIRECT_DECODE, deadline)
                 info = pcm?.info
                 val rate = dsd?.rate ?: requireNotNull(pcm).rate
                 val channels = dsd?.channels ?: requireNotNull(pcm).channels
@@ -319,12 +441,15 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                 val playedRates = deviceRates.getOrPut(request.device.deviceId) { mutableMapOf() }
                 val rates = if (isDsd) listOf(rate) else UsbDirectFormats.outputRates(rate, maxRate, playedRates[rate])
                 var deviceRefusals = 0
+                queueKey = request.device.declineKey()
+                queueChosen = tuning.usbTransferMs > 0
                 rates@ for (outRate in rates) {
                     for ((outChannels, outBits) in attempts) {
                         try {
                             opened = UsbDirectOutput.open(usb.fileDescriptor, descriptors, outRate.toUInt(),
                                 outChannels.toUByte(), outBits.toUByte(), isDsd, allowDop,
-                                tuning.usbQueueMs.toUInt(), tuning.usbTransferMs.toUInt())
+                                tuning.usbQueueMs.toUInt(), tuning.usbTransferMs.toUInt(),
+                                queues.getInt("$queueKey.ms", 0).toUInt(), queues.getInt("$queueKey.limit", 0).toUInt())
                             requestedBits = outBits
                             upmixMono = outChannels != channels
                             break@rates
@@ -346,10 +471,11 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                 // The first refusal names the format the song asked for.
                 val audio = opened ?: throw requireNotNull(refused)
                 output = audio
-                reportedLost = 0
-                reportedDrains = 0
+                reported = null
                 deliveryReadAt = 0
                 format = audio.format()
+                // Set the cut before even the first transfer can be scheduled.
+                level.db?.let(audio::setPcmVolume)
                 val outputRate = audio.format().sampleRate
                 if (!isDsd) playedRates[rate] = outputRate.toInt()
                 if (!isDsd && outputRate.toInt() != rate) {
@@ -367,7 +493,7 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                     deviceOriginals.putIfAbsent(id, connected.restoreLimitDb)
                     val since = deviceReleases[id]?.let { android.os.SystemClock.elapsedRealtime() - it }
                     since?.let { volumeTrace["sinceReleaseMs"] = it }
-                    deviceVolumes[id]?.let {
+                    deviceVolumes[id]?.takeUnless { software }?.let {
                         volumeTrace["rememberedDb"] = it
                         // What it plays at is what the next track keeps.
                         deviceVolumes[id] = audio.setVolume(
@@ -395,10 +521,12 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                     "transport" to f.encoding, "carrierRate" to f.sampleRate.toLong(), "driver" to "usb_direct",
                     "resampled" to (resampler != null),
                     "volume" to volumeMap(audio.volume()), "volumeTrace" to volumeTrace,
-                    "volumeBlocked" to (!audio.volume().available && !allowFixedVolume)), null)
+                    "volumeBlocked" to volumeBlocked(audio.volume())), null)
             } catch (error: Exception) {
                 closeSource()
                 if (request.revision != revision) request.done(mapOf("reason" to "cancelled"), null)
+                // A fallback to the phone's mixer cannot preserve the selected cut.
+                else if (software) request.done(mapOf("reason" to "software_volume_failed", "fatal" to true), null)
                 else request.done(failure(error, isDsd, stage, info, requestedBits), null)
             }
         }
@@ -450,7 +578,7 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
     private fun resume() {
         check(!failed) { "USB route changed; reopen track" }
         val audio = requireNotNull(output)
-        check(audio.volume().available || allowFixedVolume) { "volume_unavailable" }
+        check(!volumeBlocked(audio.volume())) { "volume_unavailable" }
         if (needsSeek) resetSource(pausedPositionUs)
         fill()
         audio.start()
@@ -461,14 +589,21 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
         worker.post(pump)
     }
 
-    private fun volumeMap(volume: UsbHardwareVolume): Map<String, Any> = buildMap {
-        put("available", volume.available)
-        put("minDb", volume.minDb)
-        put("maxDb", volume.maxDb)
-        put("currentDb", volume.currentDb)
-        put("token", token)
-        volume.stepDb?.let { put("stepDb", it) }
-    }
+    private fun volumeBlocked(volume: UsbHardwareVolume): Boolean =
+        softwareVolume == null && !volume.available && !allowFixedVolume
+
+    private fun volumeMap(volume: UsbHardwareVolume): Map<String, Any> =
+        softwareVolume?.control(requireNotNull(deviceId), token) ?: buildMap {
+            put("token", token)
+            deviceId?.let { put("deviceId", it) }
+            put("software", false)
+            put("blocked", volumeBlocked(volume))
+            put("available", volume.available)
+            put("minDb", volume.minDb)
+            put("maxDb", volume.maxDb)
+            put("currentDb", volume.currentDb)
+            volume.stepDb?.let { put("stepDb", it) }
+        }
 
     private fun fill() {
         val f = requireNotNull(format)
@@ -507,7 +642,7 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                 } else {
                     val sampleRate = format?.sampleRate?.toLong()?.coerceAtLeast(1L) ?: 48000L
                     val bufferedMs = ((writtenFrames - frames).coerceAtLeast(0L) * 1000L) / sampleRate
-                    val delayMs = if (!ended && pending == null && bufferedMs > 80L) {
+                    val delayMs = if (!ended && bufferedMs > 80L) {
                         (bufferedMs / 4L).coerceIn(15L, 40L)
                     } else {
                         5L
@@ -526,12 +661,31 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
         val now = SystemClock.elapsedRealtime()
         if (now - deliveryReadAt < 2000) return
         deliveryReadAt = now
-        val lost = audio.lostTransfers().toLong()
-        val drains = audio.queueDrains().toLong()
-        if (lost == reportedLost && drains == reportedDrains) return
-        reportedLost = lost
-        reportedDrains = drains
-        emit(mapOf("token" to token, "event" to "dropouts", "count" to lost, "queueDrains" to drains))
+        val delivery = audio.delivery()
+        if (delivery == reported) return
+        val first = reported == null
+        reported = delivery
+        rememberQueue(delivery)
+        // A song that has just started well has nothing to tell.
+        if (first && delivery.lostTransfers == 0uL && delivery.queueDrains == 0uL && delivery.trouble == null) return
+        emit(buildMap {
+            put("token", token)
+            put("event", "dropouts")
+            put("count", delivery.lostTransfers.toLong())
+            put("queueDrains", delivery.queueDrains.toLong())
+            put("restarts", delivery.restarts.toLong())
+            put("queueMs", delivery.queueMs.toInt())
+            delivery.trouble?.let { put("trouble", it) }
+        })
+    }
+
+    /** A length the user picked says nothing about the best one, only a limit does. */
+    private fun rememberQueue(delivery: UsbDelivery) {
+        val key = queueKey ?: return
+        queues.edit().apply {
+            if (!queueChosen) putInt("$key.ms", delivery.queueMs.toInt())
+            putInt("$key.limit", delivery.queueLimitMs.toInt())
+        }.apply()
     }
 
     private fun positionUs(): Long {
@@ -563,7 +717,8 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
 
     private fun resetSource(positionUs: Long) {
         val f = requireNotNull(format)
-        val target = positionUs.coerceIn(0, durationUs.coerceAtLeast(0))
+        // Some files do not say how long they are.
+        val target = if (durationUs > 0) positionUs.coerceIn(0, durationUs) else positionUs.coerceAtLeast(0)
         baseUs = dsd?.seek(target, f.encoding) ?: target.also { pcm?.seek(it) }
         resampler?.reset()
         resamplerDrained = false
@@ -595,6 +750,8 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
         // Stop the libusb worker before Android closes its file descriptor.
         // A failed transfer must still release both owners of the device.
         output?.let { audio ->
+            // A song shorter than the next report still counts.
+            runCatching { rememberQueue(audio.delivery()) }
             val restore = if (flushed && !failed && originalDb != null) {
                 runCatching {
                     val now = audio.volume()

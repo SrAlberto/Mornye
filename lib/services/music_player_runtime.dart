@@ -6,10 +6,12 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:mornye/l10n/supported_locales.dart';
+import 'package:mornye/models/recent_music.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/services/alsa_output_devices.dart';
 import 'package:mornye/services/app_state_database.dart';
 import 'package:mornye/services/audio_analysis_jobs.dart';
+import 'package:mornye/services/automatic_preamp.dart';
 import 'package:mornye/services/exclusive_output_deck.dart';
 import 'package:mornye/services/file_access_check.dart';
 import 'package:mornye/services/ffmpeg_support.dart' show FFmpegExecution;
@@ -114,6 +116,7 @@ class PlaybackDependencies {
     MediaProgressStore? progressStore,
     SongTempoStore? songTempoStore,
     SongGainStore? songGainStore,
+    AutomaticPreamp? automaticPreamp,
     MediaChapters? chapters,
     AppStateDatabase? sessionDatabase,
     LibraryDatabase? libraryDatabase,
@@ -134,6 +137,7 @@ class PlaybackDependencies {
        _progressStore = progressStore,
        _songTempoStore = songTempoStore,
        _songGainStore = songGainStore,
+       _automaticPreamp = automaticPreamp,
        _chapters = chapters,
        _sessionDatabase = sessionDatabase,
        _libraryDatabase = libraryDatabase,
@@ -218,6 +222,7 @@ class PlaybackDependencies {
   final MediaProgressStore? _progressStore;
   final SongTempoStore? _songTempoStore;
   final SongGainStore? _songGainStore;
+  final AutomaticPreamp? _automaticPreamp;
   final MediaChapters? _chapters;
 
   /// The gateway the app installed for stations and streamed episodes.
@@ -236,6 +241,10 @@ class PlaybackDependencies {
 
   /// The songs, shows and books that keep their own gain.
   SongGainStore get songGainStore => _songGainStore ?? SongGainStore.instance;
+
+  /// The pre-amp the Library's quietest song decides.
+  AutomaticPreamp get automaticPreamp =>
+      _automaticPreamp ?? AutomaticPreamp.instance;
   MediaChapters get chapters => _chapters ?? MediaChapters.instance;
   final AppStateDatabase? _sessionDatabase;
   final LibraryDatabase? _libraryDatabase;
@@ -280,11 +289,17 @@ class PlaybackDependencies {
   // macOS plays through AVPlayer and moves to libmpv for exclusive output
   // (hog mode). Android moves ordinary sources to media3 while its beta
   // engine is on.
-  static PlaybackDeck _createDeck(String playerId) {
+  static PlaybackDeck _createDeck(String playerId) => _deckFor(playerId);
+
+  /// A preview plays the whole song, whatever the mixer says.
+  static PlaybackDeck _deckFor(String playerId, {bool preview = false}) {
     if (!kMornyeMobileBuild &&
         playbackEngine == PlaybackEngine.mediaKit &&
         MediaKitPlaybackDeck.isAvailable) {
-      final mpv = MediaKitPlaybackDeck(playerId: playerId);
+      final mpv = MediaKitPlaybackDeck(
+        playerId: playerId,
+        songPartsAvailable: !preview,
+      );
       if (defaultTargetPlatform != TargetPlatform.windows) return mpv;
       // Both engines follow the default output; a change tells libmpv to
       // try exclusive mode on the new device.
@@ -298,7 +313,10 @@ class PlaybackDependencies {
         ),
       );
     }
-    final shared = AudioplayersPlaybackDeck(playerId: playerId);
+    final shared = AudioplayersPlaybackDeck(
+      playerId: playerId,
+      songPartsAvailable: preview ? false : null,
+    );
     if (!isDesktopPlatform && defaultTargetPlatform == TargetPlatform.android) {
       return Media3EngineDeck(
         audioplayers: shared,
@@ -326,8 +344,12 @@ class PlaybackDependencies {
   // whichever engine the music player uses: they are short streamed clips,
   // and a second media3 player would only add one more output to manage.
   static PlaybackDeck _createPreviewDeck(String playerId) => isDesktopPlatform
-      ? _createDeck(playerId)
-      : AudioplayersPlaybackDeck(playerId: playerId, equalizerAvailable: false);
+      ? _deckFor(playerId, preview: true)
+      : AudioplayersPlaybackDeck(
+          playerId: playerId,
+          equalizerAvailable: false,
+          songPartsAvailable: false,
+        );
   static Future<AudioSession> _getAudioSession() => AudioSession.instance;
   static Future<bool> _convertAudio(List<String> arguments) async =>
       (await FFmpegExecution.arguments(arguments)).success;
@@ -515,8 +537,26 @@ class MusicPlayerRuntime {
     includeLocal: () => _settings.localLibraryEnabled,
     strings: () => appLocalizationsFor(_settings.locale),
     showsSpoken: () => _settings.showsRadioTab,
+    recent: _recentlyPlayed,
     covers: dependencies.coverStore,
   );
+
+  /// What was played in the last four weeks, as Home's Recently Played reads
+  /// it; nothing while the listening record is off.
+  Future<List<RecentMusic>> _recentlyPlayed(int limit) async {
+    if (!_settings.listeningStatisticsEnabled) return const [];
+    await dependencies.recorder.flush();
+    final now = DateTime.now();
+    final played = await ListeningStatisticsStore.instance.loadReplayableTracks(
+      DateTime(now.year, now.month, now.day - 27),
+      DateTime(now.year, now.month, now.day + 1),
+      limit: limit * 6,
+      latestFirst: true,
+    );
+    return browser.recentOf([
+      for (final total in played) total.track,
+    ], limit: limit);
+  }
 
   AppSettings get settings => _settings;
   MusicPlayerHandler? get handler => _initializing ? null : _handler;
@@ -891,6 +931,7 @@ class MusicPlayerRuntime {
         PlayerWidgetService.instance.bind(
           handler,
           isLoved: (item) => _notification.isLoved(item),
+          recent: _recentlyPlayed,
         );
       }
       LockPlayerService.instance.feed.bind(
@@ -965,9 +1006,16 @@ class MusicPlayerRuntime {
   ({String url, Future<void> done})? arrivingFile(String path) =>
       _arriving[path];
 
-  /// Whether [url] streams a file that is still arriving.
-  bool streamsArrivingFile(String url) =>
-      _arriving.values.any((entry) => entry.url == url);
+  /// Capture the destination at open time. A first seek may come after the
+  /// transfer has finished and the registration has already been removed.
+  ({String path, Future<void> done})? arrivingStream(String url) {
+    for (final entry in _arriving.entries) {
+      if (entry.value.url == url) {
+        return (path: entry.key, done: entry.value.done);
+      }
+    }
+    return null;
+  }
 
   /// Hands the system media session (notification, lock screen, headset and
   /// car buttons) to [remote] while it plays in this device's place, and

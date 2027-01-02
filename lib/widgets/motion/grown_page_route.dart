@@ -25,6 +25,33 @@ abstract class GrownPageRoute extends MaterialMotionRoute<void>
 
   NavigatorState? _heldBy;
 
+  /// A tap can catch the source while the old page is still shrinking.
+  /// A popped route cannot be pushed again. Start its successor where the
+  /// previous motion left off.
+  @protected
+  double get initialOpening => 0;
+
+  @override
+  AnimationController createAnimationController() {
+    final clock = super.createAnimationController();
+    if (initialOpening > 0 && !still) clock.value = initialOpening;
+    return clock;
+  }
+
+  @protected
+  double? takeOpening({required double coveredAt}) {
+    final clock = controller;
+    if (isActive ||
+        clock == null ||
+        clock.status != AnimationStatus.reverse ||
+        clock.value >= coveredAt) {
+      return null;
+    }
+    final opening = clock.value;
+    clock.value = 0;
+    return opening;
+  }
+
   @override
   Duration get openingTime => const Duration(milliseconds: 600);
 
@@ -89,10 +116,13 @@ abstract class GrownPageRoute extends MaterialMotionRoute<void>
     super.dispose();
   }
 
+  /// The same resistance to a pull from the top or a swipe from the edge.
+  static const pullCurve = MotionCubic(Curves.easeOutCubic);
+
   @override
   double backSwipeValue(double progress) => slides
       ? MaterialPhonePageTransitionsBuilder.backSwipeValue(progress)
-      : 1 - .42 * Curves.easeOutCubic.transform(progress.clamp(0.0, 1.0));
+      : 1 - .42 * pullCurve.transform(progress.clamp(0.0, 1.0));
 
   /// Where [box] is in the page's own room, or null while it has no place.
   /// One that is [folded] away still has a place without any height.

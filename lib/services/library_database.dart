@@ -97,6 +97,7 @@ class LibraryDatabase {
       // opening an existing database in case an earlier setup was
       // interrupted; unsupported SQLite builds remain on the LIKE fallback.
       _searchFtsAvailable ??= await LibrarySchema.createSearchFts(db);
+      sqlite.returnFreePagesLater(db);
       return db;
     });
   }
@@ -113,11 +114,13 @@ class LibraryDatabase {
   Future<({int inserted, int skipped})> replaceSourceScanFile(
     String sourceId,
     LibraryScanNDJSONFile scan, {
+    bool firstScan = false,
     required String requestId,
     required bool Function() isCancelled,
   }) => _ingestion.replaceSourceScanFile(
     sourceId,
     scan,
+    firstScan: firstScan,
     requestId: requestId,
     isCancelled: isCancelled,
   );
@@ -493,19 +496,24 @@ class LibraryDatabase {
     return (await getQueueTrackPageResult(request)).rows;
   }
 
-  /// [sizes] fills file sizes first when it sorts by size.
+  /// [files] reads file sizes or dates first when it sorts by them.
   Future<T> _queueRead<T>(
     Future<T> Function(LibraryQueueStore store) read, {
     required bool includeLocal,
-    QueueLibraryDbQuery? sizes,
+    QueueLibraryDbQuery? files,
     bool rebuild = true,
   }) async {
     final db = await database;
     await _ensureHistoryAttached(db);
-    if (sizes != null && isLibrarySizeSort(sizes.sortMode)) {
+    if (files != null && isLibraryModifiedSort(files.sortMode)) {
+      // The scan already keeps the dates of its own files.
+      if (files.source != 'local') {
+        await (_fileSizes ??= LibraryFileSizes(db)).refreshDownloadDates();
+      }
+    } else if (files != null && isLibrarySizeSort(files.sortMode)) {
       await (_fileSizes ??= LibraryFileSizes(db)).refresh(
-        includeLocal: sizes.includeLocal && sizes.source != 'downloaded',
-        includeHistory: sizes.source != 'local',
+        includeLocal: files.includeLocal && files.source != 'downloaded',
+        includeHistory: files.source != 'local',
       );
     }
     return _shadowRead(
@@ -531,7 +539,7 @@ class LibraryDatabase {
   ) => _queueRead(
     (store) => store.trackPage(request),
     includeLocal: request.includeLocal,
-    sizes: request,
+    files: request,
     rebuild: isAlbumCompletenessFilter(request.metadata),
   );
 
@@ -544,7 +552,7 @@ class LibraryDatabase {
   }) => _queueRead(
     (store) => store.playbackTracks(request, decode, isCancelled: isCancelled),
     includeLocal: request.includeLocal,
-    sizes: request,
+    files: request,
     rebuild: isAlbumCompletenessFilter(request.metadata),
   );
 
@@ -552,6 +560,13 @@ class LibraryDatabase {
       _queueRead(
         (store) => store.counts(request),
         includeLocal: request.includeLocal,
+      );
+
+  /// Visible songs in an enabled folder, including downloads stored there.
+  Future<LibraryFolderCounts> getFolderCounts(String sourceId, String path) =>
+      _queueRead(
+        (store) => store.folderCounts(sourceId, path),
+        includeLocal: true,
       );
 
   /// Ids, paths and covers of every Library song, for the Folders index.
@@ -606,7 +621,7 @@ class LibraryDatabase {
   ) => _queueRead(
     (store) => store.albumPage(request),
     includeLocal: request.includeLocal,
-    sizes: request,
+    files: request,
   );
 
   /// Album artists across downloaded and scanned music, excluding duplicate paths.
@@ -735,14 +750,14 @@ class LibraryDatabase {
     ];
   }
 
-  /// Decoded rows for [ids] in the same order; ids no longer visible are
-  /// left out.
+  /// Keep saved IDs in order, even when Songs displays another path for
+  /// the same file. Inactive sources and split CUE sheets are excluded.
   Future<List<Map<String, dynamic>>> getByIds(List<String> ids) async {
     if (ids.isEmpty) return const [];
     final byId = <String, Map<String, dynamic>>{};
     await sqlite.loadRowsByColumn(
       await database,
-      table: visibleLibraryView,
+      table: LibrarySchema.activeView,
       column: 'id',
       rawValues: ids,
       destination: byId,
@@ -754,7 +769,7 @@ class LibraryDatabase {
   Future<Map<String, dynamic>?> getById(String id) async {
     final db = await database;
     final rows = await db.query(
-      visibleLibraryView,
+      LibrarySchema.activeView,
       where: 'id = ?',
       whereArgs: [id],
       limit: 1,
@@ -846,7 +861,7 @@ class LibraryDatabase {
     ) {
       return sqlite.loadRowsByColumn(
         db,
-        table: visibleLibraryView,
+        table: column == 'id' ? LibrarySchema.activeView : visibleLibraryView,
         column: column,
         rawValues: rawValues,
         destination: destination,
@@ -978,8 +993,12 @@ class LibraryDatabase {
 
   Future<Map<String, String>> getPhysicalFileIdsByPath(
     Iterable<String> filePaths,
-  ) async =>
-      sqlite.findPhysicalFileRowIdsByPath(await database, 'library', filePaths);
+  ) async => sqlite.findPhysicalFileRowIdsByPath(
+    await database,
+    'library',
+    filePaths,
+    visibleView: visibleLibraryView,
+  );
 
   Future<void> deleteByPath(String filePath) async {
     final db = await database;
@@ -1148,6 +1167,32 @@ class LibraryDatabase {
       );
       await batch.commit(noResult: true);
     });
+  }
+
+  /// The editor can outlive a scan, move or removal. Only update tags of the
+  /// same indexed file, leaving its folder, dates and scan results in place.
+  Future<bool> updateFileTags(
+    LocalLibraryItem item, {
+    bool? explicit,
+    bool? hasLyrics,
+    String? coverPath,
+  }) async {
+    final db = await database;
+    final updated = await db.update(
+      'library',
+      {
+        ...LibraryRowMapper.tagChanges(item.toJson()),
+        if (explicit != null) 'explicit': explicit ? 1 : 0,
+        if (hasLyrics != null) 'has_lyrics': hasLyrics ? 1 : 0,
+        'cover_path': ?coverPath,
+        // Verify the newly written remote file on the next scan.
+        if (item.filePath.startsWith('network://'))
+          'network_file_version': null,
+      },
+      where: 'id = ? AND file_path = ?',
+      whereArgs: [item.id, item.filePath],
+    );
+    return updated != 0;
   }
 
   Future<void> updateAudioMetadata(
@@ -1331,7 +1376,7 @@ class LibraryDatabase {
     for (final entry in fileModTimes.entries) {
       batch.update(
         'library',
-        {'file_mod_time': entry.value, 'sort_added': entry.value},
+        {'file_mod_time': entry.value},
         where: 'file_path = ?',
         whereArgs: [entry.key],
       );

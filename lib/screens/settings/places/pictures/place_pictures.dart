@@ -40,6 +40,9 @@ class PlacePictures {
 
   PictureLook get look => _kit.look;
 
+  @visibleForTesting
+  double get pictureTime => _kit.now;
+
   set look(PictureLook value) {
     if (value == _kit.look) return;
     _kit.look = value;
@@ -81,11 +84,13 @@ class PlacePictures {
     required Color onGround,
     Size? tile,
     Size? head,
+    double visibleBottom = double.infinity,
     double opacity = 1,
   }) {
     if (room.width < 24 || room.height < 24 || opacity < .01) return;
     _kit
       ..canvas = canvas
+      ..visibleBottom = visibleBottom
       ..onGround = onGround
       ..type.dress(look);
     canvas.save();
@@ -133,11 +138,13 @@ class PlacePictures {
   // moving words. Let the next paint recreate just what is visible.
   void clearTextCache() {
     _kit.type.clear();
+    _appearance.clear();
     _lock.clear();
   }
 
   void dispose() {
     _kit.dispose();
+    _appearance.clear();
     _lock.clear();
   }
 }

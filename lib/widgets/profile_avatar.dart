@@ -7,7 +7,10 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/user_profile_provider.dart';
 import 'package:mornye/screens/onboarding/onboarding_shapes.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/widgets/mornye_bar_anchor.dart';
+import 'package:mornye/widgets/mornye_tablet_scope.dart';
 import 'package:mornye/widgets/settings_group.dart'
     show materialRefreshedLayout;
 
@@ -89,7 +92,7 @@ class ProfilePicture extends StatelessWidget {
       child: Center(
         child: name.trim().isEmpty
             ? Icon(
-                Icons.person,
+                context.adaptiveIcon(Icons.person),
                 size: size * 0.55,
                 color: scheme.onPrimaryContainer,
               )
@@ -178,7 +181,7 @@ class HomeProfileButton extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(userProfileProvider).value;
     // Stays put while its tab's page slides, as the glass buttons do.
-    return MornyeBarAnchor(
+    final button = MornyeBarAnchor(
       child: IconButton(
         tooltip: context.l10n.settingsTitle,
         iconSize: 44,
@@ -191,6 +194,40 @@ class HomeProfileButton extends ConsumerWidget {
           photoPath: profile?.photoPath,
           shape: ref.watch(userProfileShapeProvider),
           size: 44,
+        ),
+      ),
+    );
+    final tablet = MornyeTabletScope.maybeOf(context);
+    if (tablet == null) return button;
+    // A tablet's sidebar has the listener's own row.
+    final away = tablet.besideSidebar;
+    final motion = AppMotion.spatialFast(
+      context,
+      const AppMotionSpec(Duration.zero, Curves.linear),
+      mornye: MornyeMotion.effectsFast,
+    );
+    return ExcludeFocus(
+      excluding: away,
+      child: ExcludeSemantics(
+        excluding: away,
+        child: IgnorePointer(
+          ignoring: away,
+          child: AnimatedOpacity(
+            opacity: away ? 0 : 1,
+            duration: motion.duration,
+            curve: motion.curve,
+            child: ClipRect(
+              clipBehavior: away ? Clip.hardEdge : Clip.none,
+              child: AnimatedAlign(
+                alignment: AlignmentDirectional.centerEnd,
+                widthFactor: away ? 0 : 1,
+                heightFactor: 1,
+                duration: motion.duration,
+                curve: motion.curve,
+                child: button,
+              ),
+            ),
+          ),
         ),
       ),
     );

@@ -11,6 +11,7 @@ const ALIASES: &[&str] = &[
     "/sdcard",
     "/mnt/sdcard",
 ];
+const EXTERNAL_STORAGE: &str = "com.android.externalstorage.documents";
 const EXTENSIONS: &[&str] = &[
     ".flac", ".m4a", ".mp3", ".opus", ".ogg", ".wav", ".aiff", ".aif", ".aac",
 ];
@@ -88,7 +89,24 @@ fn segments(uri: &Url) -> Option<Vec<String>> {
     uri.path_segments()?.map(decode).collect()
 }
 
-fn document_key(uri: &Url) -> Option<String> {
+fn storage_file(volume: &str, name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    if volume.eq_ignore_ascii_case("primary") {
+        return Some(format!("{}/{name}", ALIASES[0]));
+    }
+    let (left, right) = volume.split_once('-')?;
+    (left.len() == 4
+        && right.len() == 4
+        && left
+            .bytes()
+            .chain(right.bytes())
+            .all(|b| b.is_ascii_hexdigit()))
+    .then(|| format!("/storage/{}/{name}", volume.to_ascii_uppercase()))
+}
+
+fn document_keys(uri: &Url) -> Option<(String, String)> {
     if uri.scheme() != "content" {
         return None;
     }
@@ -104,17 +122,64 @@ fn document_key(uri: &Url) -> Option<String> {
     if !(direct || tree) || id.is_empty() {
         return None;
     }
-    Some(format!(
+    let document = format!(
         "saf-document:{}:{id}",
         URL_SAFE.encode(dart_lower(authority))
-    ))
+    );
+    let file = if authority.eq_ignore_ascii_case(EXTERNAL_STORAGE)
+        && let Some((volume, name)) = id.split_once(':')
+        && let Some(file) = storage_file(volume, name)
+    {
+        file
+    } else {
+        document.clone()
+    };
+    Some((document, file))
+}
+
+// Only use the original path. Recursively decoded, lowercased and extensionless
+// search keys can refer to other physical files.
+fn android_file(path: &str, keys: &mut BTreeSet<String>) -> Option<String> {
+    if path.starts_with("content://") {
+        let uri = dart_uri(path).ok()?;
+        let (document, file) = document_keys(&uri)?;
+        keys.insert(document);
+        return uri.fragment().is_none().then_some(file);
+    }
+    let local;
+    let path = if path.starts_with("file:///") {
+        let uri = dart_uri(path).ok()?;
+        if uri.query().is_some()
+            || uri.fragment().is_some()
+            || uri.path().to_ascii_lowercase().contains("%2f")
+        {
+            return None;
+        }
+        local = decode(uri.path())?;
+        &local
+    } else {
+        path
+    };
+    for prefix in ALIASES {
+        if let Some(name) = path
+            .strip_prefix(prefix)
+            .and_then(|value| value.strip_prefix('/'))
+        {
+            return storage_file("primary", name);
+        }
+    }
+    let (volume, name) = path.strip_prefix("/storage/")?.split_once('/')?;
+    if volume.eq_ignore_ascii_case("primary") {
+        return None;
+    }
+    storage_file(volume, name)
 }
 
 fn storage_documents(uri: &Url) -> Vec<String> {
     if uri.scheme() != "content"
         || !uri
             .host_str()
-            .is_some_and(|host| host.eq_ignore_ascii_case("com.android.externalstorage.documents"))
+            .is_some_and(|host| host.eq_ignore_ascii_case(EXTERNAL_STORAGE))
     {
         return Vec::new();
     }
@@ -131,16 +196,9 @@ fn storage_documents(uri: &Url) -> Vec<String> {
     if index + 1 >= parts.len() {
         return Vec::new();
     }
-    let joined = parts[index + 1..].join("/");
-    let id = decode(&joined).unwrap_or(joined);
-    let Some((volume, relative)) = id.split_once(':') else {
+    let Some(relative) = primary_storage_name(&parts[index + 1..].join("/")) else {
         return Vec::new();
     };
-    if volume.to_lowercase() != "primary" {
-        return Vec::new();
-    }
-    let relative = relative.replace('\\', "/");
-    let relative = relative.trim_start_matches('/');
     ALIASES
         .iter()
         .map(|prefix| {
@@ -151,6 +209,18 @@ fn storage_documents(uri: &Url) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Where a document of the shared storage lies in it; None for other volumes.
+fn primary_storage_name(id: &str) -> Option<String> {
+    let id = decode(id).unwrap_or_else(|| id.to_owned());
+    let (volume, relative) = id.split_once(':')?;
+    (volume.to_lowercase() == "primary").then(|| {
+        relative
+            .replace('\\', "/")
+            .trim_start_matches('/')
+            .to_owned()
+    })
 }
 
 fn android_aliases(value: &str) -> Vec<String> {
@@ -243,11 +313,7 @@ pub(crate) fn build(path: &str, android: bool) -> Result<BTreeSet<String>, Strin
         keys.insert(format!("windows-file:{path}"));
         pending.push_back(path);
     }
-    if let Ok(uri) = dart_uri(cleaned)
-        && let Some(key) = document_key(&uri)
-    {
-        keys.insert(key);
-    }
+    let physical_file = android_file(cleaned, &mut keys);
     while let Some(value) = pending.pop_front() {
         let trimmed = dart_trim(&value);
         if trimmed.is_empty() || !visited.insert(trimmed.to_string()) {
@@ -335,12 +401,123 @@ pub(crate) fn build(path: &str, android: bool) -> Result<BTreeSet<String>, Strin
         })
         .collect::<Vec<_>>();
     keys.extend(extensionless);
+    if let Some(file) = physical_file {
+        keys.insert(format!("android-file:{file}"));
+    }
     Ok(keys)
+}
+
+/// Dart's `buildStoredPathKeys`: the keys an index has to hold. Whoever has
+/// one of those left out also has the key kept in its place.
+pub(crate) fn stored(path: &str, android: bool) -> Result<BTreeSet<String>, String> {
+    let keys = build(path, android)?;
+    // The tracks of a CUE sheet share its document: only their URI differs.
+    let is_virtual = path.contains('#');
+    Ok(keys
+        .iter()
+        .filter(|key| !implied_by_other(key, &keys, android, is_virtual))
+        .cloned()
+        .collect())
+}
+
+fn implied_by_other(key: &str, keys: &BTreeSet<String>, android: bool, is_virtual: bool) -> bool {
+    let has_lower = |path: String| keys.contains(&dart_lower(&path));
+    if key.starts_with('/') {
+        return android
+            && ALIASES[1..].iter().any(|alias| {
+                key.strip_prefix(alias).is_some_and(|name| {
+                    name.starts_with('/') && keys.contains(&format!("{}{name}", ALIASES[0]))
+                })
+            });
+    }
+    if key.starts_with("file:///") {
+        return !key.contains(['?', '#'])
+            && !key.to_ascii_lowercase().contains("%2f")
+            && decode(&key["file://".len()..]).is_some_and(has_lower);
+    }
+    if is_virtual {
+        return false;
+    }
+    let document = format!("saf-document:{}:", URL_SAFE.encode(EXTERNAL_STORAGE));
+    if let Some(name) = key.strip_prefix(&document).and_then(primary_storage_name) {
+        return has_lower(format!("{}/{name}", ALIASES[0]));
+    }
+    key.starts_with("content://")
+        && dart_uri(key)
+            .ok()
+            .and_then(|uri| storage_documents(&uri).into_iter().next())
+            .is_some_and(has_lower)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stored_keys_answer_every_lookup_of_all_keys() {
+        const DOCUMENTS: &str = "content://com.android.externalstorage.documents";
+        let mut paths = Vec::new();
+        for (name, escaped) in [
+            ("Music/Album/01 Song.flac", "Music%2FAlbum%2F01%20Song.flac"),
+            ("Music/Album/01 song.opus", "Music%2FAlbum%2F01%20song.opus"),
+            ("Music/ALBUM/ÉTÉ.mp3", "Music%2FALBUM%2F%C3%89T%C3%89.mp3"),
+            ("Music/album/été.mp3", "Music%2Falbum%2F%C3%A9t%C3%A9.mp3"),
+            ("Music/A%20B.mp3", "Music%2FA%2520B.mp3"),
+            ("Music/A B.mp3", "Music%2FA%20B.mp3"),
+            ("Music/100%.flac", "Music%2F100%25.flac"),
+            ("Music/.hidden/a+b.ogg", "Music%2F.hidden%2Fa%2Bb.ogg"),
+        ] {
+            for root in ALIASES
+                .iter()
+                .chain(&["/storage/ABCD-1234", "/Volumes/Disk"])
+            {
+                paths.push(format!("{root}/{name}"));
+                paths.push(
+                    Url::from_file_path(format!("{root}/{name}"))
+                        .unwrap()
+                        .into(),
+                );
+            }
+            for id in ["primary", "ABCD-1234"] {
+                paths.push(format!("{DOCUMENTS}/document/{id}%3A{escaped}"));
+                paths.push(format!("{DOCUMENTS}/document/{id}%3A{escaped}#track01"));
+                paths.push(format!(
+                    "{DOCUMENTS}/tree/{id}%3AMusic/document/{id}%3A{escaped}"
+                ));
+            }
+            paths.push(format!(
+                "content://org.example/document/account%3A{escaped}"
+            ));
+            paths.push(format!("network://server/{name}"));
+            paths.push(format!(r"\\?\C:\{}", name.replace('/', r"\")));
+            paths.push(format!(r"C:\{}", name.replace('/', r"\")));
+        }
+        for android in [true, false] {
+            let all = paths.iter().map(|path| build(path, android).unwrap());
+            let all = all.collect::<Vec<_>>();
+            let kept = paths.iter().map(|path| stored(path, android).unwrap());
+            let kept = kept.collect::<Vec<_>>();
+            for x in 0..paths.len() {
+                assert!(kept[x].is_subset(&all[x]));
+                for y in 0..paths.len() {
+                    let same = !all[x].is_disjoint(&all[y]);
+                    let pair = (&paths[x], &paths[y]);
+                    assert_eq!(!kept[x].is_disjoint(&all[y]), same, "lookup {pair:?}");
+                    assert_eq!(!kept[x].is_disjoint(&kept[y]), same, "join {pair:?}");
+                }
+            }
+        }
+        let song = format!("{DOCUMENTS}/tree/primary%3AMusic/document/primary%3AMusic%2FA.flac");
+        assert_eq!(
+            stored(&song, true).unwrap().into_iter().collect::<Vec<_>>(),
+            [
+                "/storage/emulated/0/Music/A",
+                "/storage/emulated/0/Music/A.flac",
+                "/storage/emulated/0/music/a",
+                "/storage/emulated/0/music/a.flac",
+                "android-file:/storage/emulated/0/Music/A.flac",
+            ]
+        );
+    }
     #[test]
     fn windows_physical_keys_keep_extensions() {
         let plain = build(r"C:\Music\song.flac", false).unwrap();
@@ -348,6 +525,36 @@ mod tests {
         assert!(plain.contains("windows-file:C:/Music/song.flac"));
         assert!(extended.contains("windows-file:C:/Music/song.flac"));
         assert!(!extended.contains("windows-file:C:/Music/song"));
+    }
+    #[test]
+    fn android_file_identity_keeps_only_an_exact_original_file() {
+        let primary = "android-file:/storage/emulated/0/Music/Album/777.mp3";
+        for path in [
+            "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2FAlbum%2F777.mp3",
+            "content://com.android.externalstorage.documents/document/primary%3AMusic%2FAlbum%2F777.mp3",
+            "/sdcard/Music/Album/777.mp3",
+            "/storage/emulated/0/Music/Album/777.mp3",
+            "file:///storage/self/primary/Music/Album/%3777.mp3",
+        ] {
+            let keys = build(path, true).unwrap();
+            assert_eq!(
+                keys.iter()
+                    .filter(|key| key.starts_with("android-file:"))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                [primary]
+            );
+        }
+        for path in [
+            "/storage/abcd-1234/Music/Album/777.mp3",
+            "content://com.android.externalstorage.documents/document/ABCD-1234%3AMusic%2FAlbum%2F777.mp3",
+        ] {
+            let keys = build(path, true).unwrap();
+            assert!(keys.contains("android-file:/storage/ABCD-1234/Music/Album/777.mp3"));
+            assert!(!keys.contains(primary));
+        }
+        let cue = build("content://nas.provider/document/song.cue#track1", true).unwrap();
+        assert!(!cue.iter().any(|key| key.starts_with("android-file:")));
     }
     #[test]
     fn saf_document_aliases_keep_opaque_case_and_escape_identity() {
@@ -363,6 +570,8 @@ mod tests {
         );
         assert!(direct.contains(&expected));
         assert!(tree.contains(&expected));
+        assert!(direct.contains(&format!("android-file:{expected}")));
+        assert!(tree.contains(&format!("android-file:{expected}")));
         assert!(!direct.contains(&expected.replace("Ab%2FC", "ab%2fc")));
     }
     #[test]

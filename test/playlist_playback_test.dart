@@ -26,7 +26,9 @@ import 'package:mornye/services/collection_suggestions.dart';
 import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/mornye_icons.dart' show mornyeIconFor;
 import 'package:mornye/widgets/album_detail_header.dart';
+import 'package:mornye/widgets/album_track_tile.dart' show AlbumRowMoreButton;
 import 'package:mornye/widgets/animation_utils.dart';
 import 'package:mornye/widgets/collection_hero/hero_buttons.dart';
 import 'package:mornye/widgets/error_card.dart';
@@ -35,7 +37,6 @@ import 'package:mornye/widgets/preview_button.dart';
 import 'package:mornye/widgets/song_row_tap.dart';
 import 'package:mornye/widgets/track_card.dart';
 import 'package:mornye/widgets/selection_action_button.dart';
-import 'package:mornye/widgets/destructive_selection_button.dart';
 import 'package:mornye/widgets/selection_bottom_bar.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 
@@ -474,10 +475,13 @@ Future<Finder> _selectionAction(WidgetTester tester, String label) async {
     );
     if (named.evaluate().isNotEmpty) return named;
   }
-  await tester.tap(findByTooltip('More'));
+  // Mornye writes the word under its button.
+  final more = inBar('More');
+  await tester.tap(more.evaluate().isEmpty ? findByTooltip('More') : more);
   await tester.pumpAndSettle();
   final row = find.text(label);
-  return row.evaluate().isNotEmpty ? row : find.text(plain);
+  // The page under the menu may have a button of the same name.
+  return (row.evaluate().isNotEmpty ? row : find.text(plain)).last;
 }
 
 Future<void> _selectAllTracks(WidgetTester tester) async {
@@ -816,13 +820,13 @@ void main() {
           ),
         );
         await _selectAllTracks(tester);
-        // Mornye phones end the selection bar with the full-width delete
-        // button; the Material phone bar lists it last in More.
+        // Mornye has a round bin beside its bar; the Material phone bar
+        // lists Delete last in More.
         Future<void> tapDelete() async {
           final delete = mornye
-              ? find.widgetWithText(
-                  DestructiveSelectionButton,
-                  'Delete 2 songs',
+              ? find.descendant(
+                  of: find.byType(SelectionBottomBar),
+                  matching: findByTooltip('Delete 2 songs'),
                 )
               : await _selectionAction(tester, 'Delete 2 songs');
           await tester.ensureVisible(delete);
@@ -837,7 +841,10 @@ void main() {
           findsOneWidget,
         );
         expect(files.every((file) => file.existsSync()), isTrue);
-        await tester.tap(find.text('Cancel'));
+        // Mornye's question goes away with a tap beside it.
+        await (mornye
+            ? tester.tapAt(const Offset(8, 8))
+            : tester.tap(find.text('Cancel')));
         await tester.pumpAndSettle();
         expect(library.removedFiles, isEmpty);
         expect(history.removedFiles, isEmpty);
@@ -884,10 +891,8 @@ void main() {
       );
       await _selectAllTracks(tester);
       if (mornye) {
-        final next = tester.widget<SelectionActionButton>(
-          find.widgetWithText(SelectionActionButton, 'Play next'),
-        );
-        expect(next.onPressed, isNotNull);
+        expect(find.text('Play next').hitTestable(), findsOneWidget);
+        expect(findByTooltip('Delete 4 songs'), findsNothing);
       } else {
         final next = tester.widget<ExpressiveIconButton>(
           find.ancestor(
@@ -922,7 +927,13 @@ void main() {
       await _selectAllTracks(tester);
       expect(find.text('Play next'), findsNothing);
       expect(find.text('Add to queue'), findsNothing);
-      expect(find.textContaining('Add to playlist'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(SelectionBottomBar),
+          matching: find.text(mornye ? 'Playlist' : 'Add to playlist'),
+        ),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
   }
@@ -1148,19 +1159,20 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.text('Unavailable'));
           await tester.pumpAndSettle();
-          // The Material phone bar lists removal in its More sheet.
-          if (!mornye) {
-            await tester.tap(findByTooltip('More'));
-            await tester.pumpAndSettle();
-          }
-          await tester.tap(findAppIcon(Icons.remove_circle_outline));
+          // Both bars list removal behind More.
+          await tester.tap(mornye ? find.text('More') : findByTooltip('More'));
+          await tester.pumpAndSettle();
+          final remove = mornye
+              ? find.byIcon(mornyeIconFor(Icons.remove_circle_outline))
+              : findAppIcon(Icons.remove_circle_outline);
+          await tester.tap(remove);
           await tester.pumpAndSettle();
           expect(calls, hasLength(1));
           expect(calls.single.$1, mode.name);
           expect(calls.single.$2, ['First', 'Unavailable']);
           expect(find.text('First'), findsNothing);
           expect(find.text('Unavailable'), findsNothing);
-          expect(findAppIcon(Icons.remove_circle_outline), findsNothing);
+          expect(remove, findsNothing);
           final l10n = AppLocalizations.of(
             tester.element(find.byType(LibraryTracksFolderScreen)),
           );
@@ -1205,18 +1217,29 @@ void main() {
         // The whole row, so the tap lands on its button.
         await tester.ensureVisible(row);
         await tester.pumpAndSettle();
+        // A Mornye row has its More glyph there, whose menu holds both.
         expect(
           find.descendant(of: row, matching: findByTooltip('Show details')),
-          tapPlays ? findsOneWidget : findsNothing,
+          tapPlays && !mornye ? findsOneWidget : findsNothing,
         );
-        await tester.tap(
-          tapPlays
-              ? find.text('Selected')
-              : find.descendant(
-                  of: row,
-                  matching: findAppIcon(Icons.play_arrow),
-                ),
-        );
+        if (mornye && !tapPlays) {
+          await tester.tap(
+            find.descendant(of: row, matching: find.byType(AlbumRowMoreButton)),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Show details'), findsOneWidget);
+          // The menu lies over the header's Play.
+          await tester.tap(find.text('Play').last);
+        } else {
+          await tester.tap(
+            tapPlays
+                ? find.text('Selected')
+                : find.descendant(
+                    of: row,
+                    matching: findAppIcon(Icons.play_arrow),
+                  ),
+          );
+        }
         // The Material row that plays keeps moving, so nothing settles.
         await tester.pump();
         await tester.pump(const Duration(seconds: 1));
@@ -1399,13 +1422,13 @@ void main() {
       final shuffle = tester.getCenter(
         find.byKey(const ValueKey('collection-shuffle')),
       );
-      expect(download.dx, greaterThan(shuffle.dx));
       if (mornye) {
-        // Play stands between them, the only one with a label.
+        // Play stands between them, the only one with a label; Shuffle leads.
         final play = tester.getCenter(find.byType(HeaderFilledButton));
-        expect(download.dx, greaterThan(play.dx));
-        expect(play.dx, greaterThan(shuffle.dx));
+        expect(shuffle.dx, greaterThan(play.dx));
+        expect(play.dx, greaterThan(download.dx));
       } else {
+        expect(download.dx, greaterThan(shuffle.dx));
         // Play sits in the cover's far corner, the left one in Arabic.
         final play = tester.getCenter(find.byType(HeroMainButton));
         expect(play.dx, lessThan(width / 2));

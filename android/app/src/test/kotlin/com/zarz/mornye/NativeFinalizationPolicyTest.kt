@@ -8,6 +8,24 @@ import org.junit.Test
 
 class NativeFinalizationPolicyTest {
     @Test
+    fun onlyTheSongJustPublishedIsDeletedFromAFolder() {
+        fun owns(path: String, redirected: Boolean = false, mayReplaceAnother: Boolean = false) =
+            NativeFinalizationPolicy.ownsPublishedFile(
+                path = path,
+                published = "/storage/emulated/0/Music/Song.m4a",
+                redirected = redirected,
+                mayReplaceAnother = mayReplaceAnother,
+            )
+        assertTrue(owns("/storage/emulated/0/Music/Song.m4a"))
+        assertTrue(owns("/storage/emulated/0/Music/Song.flac"))
+        assertTrue(owns("/storage/emulated/0/Music/Song.m4a", redirected = true))
+        assertFalse(owns("/storage/emulated/0/Music/Hook.flac", redirected = true))
+        assertFalse(owns("/storage/emulated/0/Other/Song.flac"))
+        assertFalse(owns("/storage/emulated/0/Music/Song.m4a", mayReplaceAnother = true))
+        assertFalse(owns("content://example/Song.m4a"))
+    }
+
+    @Test
     fun downloadTagSelectionClearsOnlyExcludedTagsAndAliases() {
         val fields = listOf(
             "title" to "Song", "comment" to "Provider", "genre" to "Rock",
@@ -428,8 +446,18 @@ class NativeFinalizationPolicyTest {
         assertEquals("opus", NativeFinalizationPolicy.normalizeAudioCodec("ogg"))
         assertTrue(NativeFinalizationPolicy.isLossyAudioCodec("ac-4"))
         assertTrue(NativeFinalizationPolicy.isLosslessAudioCodec("pcm_s24le"))
+        assertTrue(NativeFinalizationPolicy.isLosslessAudioCodec("pcm"))
         assertTrue(NativeFinalizationPolicy.isLosslessAudioCodec("ALAC"))
         assertFalse(NativeFinalizationPolicy.isLosslessAudioCodec("aac"))
+    }
+
+    @Test
+    fun fileNamesLoseOnlyTheExtensionOfASong() {
+        for (name in listOf("Song.wav", "Song.AIFF", "Song.aif", "Song.flac", "Song.eac3", "Song.ogg")) {
+            assertEquals("Song", NativeFinalizationPolicy.withoutFileExtension(name))
+        }
+        assertEquals("Vol. 2", NativeFinalizationPolicy.withoutFileExtension("Vol. 2"))
+        assertEquals("Song.wav", NativeFinalizationPolicy.withoutFileExtension("Song.wav.flac"))
     }
 
     @Test

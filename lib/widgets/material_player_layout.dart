@@ -16,6 +16,7 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/playback_seek_preview.dart';
+import 'package:mornye/widgets/material_wide_player.dart';
 import 'package:mornye/widgets/player_artwork.dart';
 import 'package:mornye/widgets/player_compact_bar.dart';
 import 'package:mornye/widgets/player_fitted_pane.dart';
@@ -26,11 +27,13 @@ import 'package:mornye/widgets/player_lyric_preview.dart';
 import 'package:mornye/widgets/player_lyrics.dart';
 import 'package:mornye/widgets/player_lyrics_controls.dart';
 import 'package:mornye/widgets/player_metadata_title.dart';
+import 'package:mornye/widgets/player_panel_transition.dart';
 import 'package:mornye/widgets/playback_source_label.dart';
 import 'package:mornye/widgets/player_playback_controls.dart';
 import 'package:mornye/widgets/player_title_shade.dart';
 import 'package:mornye/widgets/player_track_crossfade.dart';
 import 'package:mornye/widgets/player_volume_control.dart';
+import 'package:mornye/widgets/song_mixer/mixer_pane.dart';
 import 'package:mornye/widgets/top_bar_frost.dart';
 import 'package:mornye/widgets/up_next/up_next_stage.dart';
 
@@ -142,14 +145,11 @@ class MaterialPlayerLayout extends StatelessWidget {
     builder: (context, ref, lyrics) {
       final blur = ref.watch(backdropBlurEnabledProvider);
       // In step with the buttons it is there for.
-      final motion = PlayerLyricsControlsVisibility.motion(context);
-      return TweenAnimationBuilder<double>(
-        tween: Tween(end: immersive ? 1 : 0),
-        duration: motion.duration,
-        curve: motion.curve,
+      return PlayerPanelTransition.sampled(
+        open: immersive,
+        motion: PlayerLyricsControlsVisibility.motion(context),
         child: lyrics,
-        builder: (context, progress, lyrics) {
-          final hidden = progress.clamp(0.0, 1.0);
+        builder: (context, hidden, lyrics) {
           final bar = barHeight - kToolbarHeight * hidden;
           double toward(double shown, double thin) =>
               shown + (thin - shown) * hidden;
@@ -215,26 +215,24 @@ class MaterialPlayerLayout extends StatelessWidget {
         int decodeWidth(double size) => math.max(1, (size * dpr).round());
         late final change = playerTrackChangeMotion(context);
         late final scale = AppMotion.spatialSlow(context, change);
-        Widget picture(
-          MediaItem item,
-          double side,
-          double? decodeSize,
-        ) => SizedBox(
-          width: side,
-          height: side,
-          // A track change keeps the old cover until the new one has a frame.
-          child: PlayerArtwork(
-            artUri: item.artUri?.toString(),
-            trackAnimation: item.extras?['trackArtworkAnimation'] as String?,
-            colorScheme: colorScheme,
-            cacheWidth: decodeWidth(decodeSize ?? side),
-            crossfade: change,
-            crossfadeScale: scale,
-          ),
-        );
+        // A track change keeps the old cover until the new one has a frame.
+        PlayerArtwork picture(MediaItem item, double decodeSize) =>
+            PlayerArtwork(
+              artUri: item.artUri?.toString(),
+              trackAnimation: item.extras?['trackArtworkAnimation'] as String?,
+              colorScheme: colorScheme,
+              cacheWidth: decodeWidth(decodeSize),
+              crossfade: change,
+              crossfadeScale: scale,
+            );
 
-        Widget artworkAt(double artSize, {double? decodeSize}) =>
-            fullScreenArtwork
+        // [restAt] is the part of a paused cover that stays as it shrinks.
+        Widget artworkAt(
+          double artSize, {
+          double? decodeSize,
+          PlayerArtwork? still,
+          Alignment restAt = Alignment.center,
+        }) => fullScreenArtwork
             ? const PlayerArtworkDragRegion(
                 child: ColoredBox(
                   color: Colors.transparent,
@@ -269,7 +267,10 @@ class MaterialPlayerLayout extends StatelessWidget {
                         final image = RepaintBoundary(
                           child: item == null || identical(item, mediaItem)
                               ? artwork
-                              : picture(item, artSize, decodeSize),
+                              : SizedBox.square(
+                                  dimension: artSize,
+                                  child: picture(item, decodeSize ?? artSize),
+                                ),
                         );
                         if (flying) {
                           // Only a paused cover changes scale inside the slot.
@@ -284,6 +285,7 @@ class MaterialPlayerLayout extends StatelessWidget {
                                   : 0.0;
                               return Transform.scale(
                                 scale: 1 + (restingScale - 1) * progress,
+                                alignment: restAt,
                                 child: cover,
                               );
                             },
@@ -297,6 +299,7 @@ class MaterialPlayerLayout extends StatelessWidget {
                         );
                         return AnimatedScale(
                           scale: restingScale,
+                          alignment: restAt,
                           duration: motion.duration,
                           curve: motion.curve,
                           // A phone's cover grows out of the mini player's
@@ -324,11 +327,30 @@ class MaterialPlayerLayout extends StatelessWidget {
                           ),
                         );
                       },
-                      child: picture(mediaItem, artSize, decodeSize),
+                      child: SizedBox.square(
+                        dimension: artSize,
+                        child:
+                            still ?? picture(mediaItem, decodeSize ?? artSize),
+                      ),
                     ),
                   ),
                 ),
               );
+
+        // The card's widest side in [room], and the side its height allows.
+        ({double width, double side}) cardIn(BuildContext context, Size room) {
+          final width = math.min(
+            playerCoverMaxSize(
+              MediaQuery.sizeOf(context),
+              userScale: AdaptiveUiScale.userOf(context),
+            ),
+            room.width - 64,
+          );
+          return (
+            width: width,
+            side: math.max(0.0, math.min(width, room.height - 24)),
+          );
+        }
 
         Widget cover() => LayoutBuilder(
           key: const ValueKey('material-player-cover'),
@@ -337,33 +359,26 @@ class MaterialPlayerLayout extends StatelessWidget {
               final scale = ref.watch(
                 settingsProvider.select((s) => s.playerCoverSize),
               );
-              final width = math.min(
-                playerCoverMaxSize(
-                  MediaQuery.sizeOf(context),
-                  userScale: AdaptiveUiScale.userOf(context),
-                ),
-                area.maxWidth - 64,
-              );
-              final side = math.max(0.0, math.min(width, area.maxHeight - 24));
+              final card = cardIn(context, area.biggest);
               // Beside the lyrics the cover grows as the bars fold. Share
               // one decode at its widest size through the whole motion.
               return artworkAt(
-                side * scale,
-                decodeSize: artworkBesideLyrics ? width * scale : null,
+                card.side * scale,
+                decodeSize: artworkBesideLyrics ? card.width * scale : null,
               );
             },
           ),
         );
 
+        Widget lyricsPanel() => KeyedSubtree(
+          key: const ValueKey('material-player-lyrics'),
+          child: lyrics,
+        );
+
         Widget visual() => _PlayerPanels(
           mediaId: mediaItem.id,
           lyrics: showLyrics,
-          child: showLyrics
-              ? KeyedSubtree(
-                  key: const ValueKey('material-player-lyrics'),
-                  child: lyrics,
-                )
-              : _belowBar(cover()),
+          child: showLyrics ? lyricsPanel() : _belowBar(cover()),
         );
 
         // Tablet/landscape: artwork pane left, metadata and controls right,
@@ -379,7 +394,15 @@ class MaterialPlayerLayout extends StatelessWidget {
             return Row(
               key: const ValueKey('material-landscape-artwork-lyrics'),
               children: [
-                Expanded(child: cover()),
+                Expanded(
+                  child: _mixerOver(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 32,
+                      vertical: 16,
+                    ),
+                    cover(),
+                  ),
+                ),
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 16),
@@ -434,17 +457,78 @@ class MaterialPlayerLayout extends StatelessWidget {
               ],
             );
           }
+          if (!short &&
+              !fullScreenArtwork &&
+              MaterialWidePlayer.fits(context, height)) {
+            final pane = Size(constraints.maxWidth / 2, height);
+            return Consumer(
+              builder: (context, ref, _) {
+                final side =
+                    cardIn(context, pane).side *
+                    ref.watch(
+                      settingsProvider.select((s) => s.playerCoverSize),
+                    );
+                // The slot moves and resizes. Its image and decode stay at
+                // the full size, even when the direction changes.
+                final still = picture(mediaItem, side);
+                return MaterialWidePlayer(
+                  lyricsOpen: showLyrics,
+                  top: barHeight,
+                  lyrics: _PlayerPanels(
+                    mediaId: mediaItem.id,
+                    lyrics: showLyrics,
+                    child: showLyrics ? lyricsPanel() : const SizedBox.expand(),
+                  ),
+                  coverSide: side,
+                  coverBuilder: (current, open) => KeyedSubtree(
+                    key: const ValueKey('material-player-cover'),
+                    child: artworkAt(
+                      current,
+                      decodeSize: side,
+                      still: still,
+                      // Over the title a paused cover keeps the edge and
+                      // the air they share.
+                      restAt: Alignment.lerp(
+                        Alignment.center,
+                        AlignmentDirectional.bottomStart.resolve(
+                          Directionality.of(context),
+                        ),
+                        open,
+                      )!,
+                    ),
+                  ),
+                  mediaItem: mediaItem,
+                  colorScheme: colorScheme,
+                  title: _metadataAndControls(
+                    context,
+                    compact: true,
+                    showControls: false,
+                  ),
+                  controls: _metadataAndControls(
+                    context,
+                    compact: true,
+                    showMetadata: false,
+                    foldVolume:
+                        showLyrics &&
+                        MaterialWidePlayer.foldsVolume(context, height),
+                  ),
+                );
+              },
+            );
+          }
           return Row(
             children: [
               Expanded(child: visual()),
               if (short)
                 Expanded(
                   child: _belowBar(
-                    PlayerFittedPane(
-                      children: _metadataAndControls(
-                        context,
-                        compact: true,
-                        showVolume: false,
+                    _mixerOver(
+                      PlayerFittedPane(
+                        children: _metadataAndControls(
+                          context,
+                          compact: true,
+                          showVolume: false,
+                        ),
                       ),
                     ),
                   ),
@@ -452,15 +536,17 @@ class MaterialPlayerLayout extends StatelessWidget {
               else
                 Expanded(
                   child: _belowBar(
-                    SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(minHeight: height - 32),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: _metadataAndControls(
-                            context,
-                            compact: true,
+                    _mixerOver(
+                      SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: height - 32),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: _metadataAndControls(
+                              context,
+                              compact: true,
+                            ),
                           ),
                         ),
                       ),
@@ -481,7 +567,10 @@ class MaterialPlayerLayout extends StatelessWidget {
             child: showLyrics
                 ? KeyedSubtree(
                     key: const ValueKey('material-player-lyrics'),
-                    child: lyrics,
+                    child: _mixerOver(
+                      padding: EdgeInsets.fromLTRB(24, barHeight, 24, 0),
+                      lyrics,
+                    ),
                   )
                 // Larger text than the window holds scrolls.
                 : _belowBar(
@@ -532,11 +621,16 @@ class MaterialPlayerLayout extends StatelessWidget {
               ),
               PlayerLyricsControlsCollapse(
                 hidden: immersive && showLyrics,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: titleGap),
-                  child: PlayerQueueSwipeRegion(
-                    onOpenQueue: onOpenQueue,
-                    child: showVolume ? withVolume : withoutVolume,
+                child: SongMixerDock(
+                  mediaItem: mediaItem,
+                  seekPreview: seekPreview,
+                  colorScheme: colorScheme,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: titleGap),
+                    child: PlayerQueueSwipeRegion(
+                      onOpenQueue: onOpenQueue,
+                      child: showVolume ? withVolume : withoutVolume,
+                    ),
                   ),
                 ),
               ),
@@ -563,6 +657,19 @@ class MaterialPlayerLayout extends StatelessWidget {
       },
     );
   }
+
+  /// [child], which makes way for the mixer in its own room.
+  Widget _mixerOver(
+    Widget child, {
+    EdgeInsets padding = const EdgeInsets.fromLTRB(28, 8, 28, 0),
+  }) => SongMixerDock(
+    mediaItem: mediaItem,
+    seekPreview: seekPreview,
+    colorScheme: colorScheme,
+    fill: true,
+    padding: padding,
+    child: child,
+  );
 
   /// [child] changing size on [motion]. Reduced motion takes no time, which
   /// `AnimatedSize` cannot lay out, so the child then resizes by itself.
@@ -594,6 +701,7 @@ class MaterialPlayerLayout extends StatelessWidget {
     bool showVolume = true,
     bool showMetadata = true,
     bool showControls = true,
+    bool foldVolume = false,
   }) {
     final titleResize = AppMotion.spatialSlow(
       context,
@@ -612,6 +720,14 @@ class MaterialPlayerLayout extends StatelessWidget {
                 ? Theme.of(context).textTheme.bodyLarge
                 : Theme.of(context).textTheme.titleMedium)
             ?.copyWith(color: colorScheme.onSurfaceVariant);
+    final titleStyle =
+        (compact
+                ? Theme.of(context).textTheme.titleLarge
+                : Theme.of(context).textTheme.headlineSmall)
+            ?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: colorScheme.onSurface,
+            );
     final titleSize = MediaQuery.textScalerOf(context).scale(
       (compact
                   ? Theme.of(context).textTheme.titleLarge
@@ -650,59 +766,58 @@ class MaterialPlayerLayout extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            UpNextPart(
-                              role: UpNextPartRole.title,
+                            PlayerMorphPart(
+                              role: PlayerMorphRole.titleLines,
                               fontSize: titleSize,
-                              child: PlayerMetadataTitle(
-                                mediaItem: mediaItem,
-                                metadata: metadata,
-                                style:
-                                    (compact
-                                            ? Theme.of(
-                                                context,
-                                              ).textTheme.titleLarge
-                                            : Theme.of(
-                                                context,
-                                              ).textTheme.headlineSmall)
-                                        ?.copyWith(
-                                          fontWeight: FontWeight.bold,
-                                          color: colorScheme.onSurface,
-                                        ),
-                                textAlign: TextAlign.start,
-                                maxLines: compact ? 1 : 2,
+                              child: UpNextPart(
+                                role: UpNextPartRole.title,
+                                fontSize: titleSize,
+                                style: titleStyle,
+                                child: PlayerMetadataTitle(
+                                  mediaItem: mediaItem,
+                                  metadata: metadata,
+                                  style: titleStyle,
+                                  textAlign: TextAlign.start,
+                                  maxLines: compact ? 1 : 2,
+                                ),
                               ),
                             ),
                             SizedBox(height: compact ? 4 : 6),
                             ?sourceLabel,
-                            UpNextPart(
-                              role: UpNextPartRole.artist,
+                            PlayerMorphPart(
+                              role: PlayerMorphRole.artist,
                               fontSize: subtitleSize,
-                              child: !kind.isSong
-                                  ? PlayerKindSubtitle(
-                                      item: mediaItem,
-                                      style: subtitleStyle,
-                                      maxLines: kind.isLive ? 2 : 1,
-                                    )
-                                  : Consumer(
-                                      builder: (context, ref, _) {
-                                        final track = ref
-                                            .watch(
-                                              playerCollectionTrackProvider(
-                                                mediaItem,
-                                              ),
-                                            )
-                                            .value;
-                                        // No extensionId: a downloaded track's
-                                        // source is its download service, not
-                                        // a metadata catalog.
-                                        return ClickableArtistName(
-                                          artistName: mediaItem.artist ?? '',
-                                          artistId: track?.artistId,
-                                          style: subtitleStyle,
-                                          textAlign: TextAlign.start,
-                                        );
-                                      },
-                                    ),
+                              child: UpNextPart(
+                                role: UpNextPartRole.artist,
+                                fontSize: subtitleSize,
+                                style: subtitleStyle,
+                                child: !kind.isSong
+                                    ? PlayerKindSubtitle(
+                                        item: mediaItem,
+                                        style: subtitleStyle,
+                                        maxLines: kind.isLive ? 2 : 1,
+                                      )
+                                    : Consumer(
+                                        builder: (context, ref, _) {
+                                          final track = ref
+                                              .watch(
+                                                playerCollectionTrackProvider(
+                                                  mediaItem,
+                                                ),
+                                              )
+                                              .value;
+                                          // No extensionId: a downloaded track's
+                                          // source is its download service, not
+                                          // a metadata catalog.
+                                          return ClickableArtistName(
+                                            artistName: mediaItem.artist ?? '',
+                                            artistId: track?.artistId,
+                                            style: subtitleStyle,
+                                            textAlign: TextAlign.start,
+                                          );
+                                        },
+                                      ),
+                              ),
                             ),
                           ],
                         ),
@@ -756,15 +871,18 @@ class MaterialPlayerLayout extends StatelessWidget {
             // The player menu can hide it; the hardware buttons still apply.
             // The gap stays so the transport keeps its room above the
             // footer. A phone shows it only once chosen.
-            Consumer(
-              builder: (context, ref, _) => Padding(
-                padding: EdgeInsets.only(top: compact ? 8 : 12),
-                child:
-                    ref.watch(
-                      settingsProvider.select((s) => s.playerShowVolume),
-                    )
-                    ? const PlayerVolumeControl()
-                    : null,
+            PlayerLyricsControlsCollapse(
+              hidden: foldVolume,
+              child: Consumer(
+                builder: (context, ref, _) => Padding(
+                  padding: EdgeInsets.only(top: compact ? 8 : 12),
+                  child:
+                      ref.watch(
+                        settingsProvider.select((s) => s.playerShowVolume),
+                      )
+                      ? const PlayerVolumeControl()
+                      : null,
+                ),
               ),
             )
           else if (compact)

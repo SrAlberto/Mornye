@@ -252,11 +252,19 @@ class NetworkEntry {
             'm4a',
             'mp4',
             'aac',
+            'adts',
+            'ac3',
+            'ec3',
+            'eac3',
+            'ac4',
             'ogg',
+            'oga',
             'opus',
             'wav',
+            'wave',
             'aiff',
             'aif',
+            'aifc',
             'alac',
             'dsf',
             'dff',
@@ -366,6 +374,10 @@ abstract interface class NetworkVirtualSources {
 /// such as the songs paired phones sent the Mornye Link desktop, and fetch
 /// one again once it is gone.
 abstract interface class NetworkLocalCopies implements NetworkVirtualSources {
+  /// An upload in this source's own received folder, whether or not its
+  /// copy is still there. Does not read a file or ask the sending device.
+  bool ownsCopy(String path);
+
   /// What plays in place of the local file [path] when it is one of these
   /// copies and gone: a path, or a URL streaming it as it arrives again.
   /// Null for another path or a copy still there; throws when it cannot be
@@ -798,6 +810,27 @@ class NetworkStorageService {
     }
   }
 
+  Future<int> _streamKbps(NetworkConnection connection, String path) async {
+    if (connection.protocol != NetworkProtocol.subsonic ||
+        !path.startsWith('subsonic/song/')) {
+      return 0;
+    }
+    if (connection.streamWifiKbps == connection.streamMobileKbps) {
+      return connection.streamWifiKbps;
+    }
+    return connection.streamKbps(mobile: await _mobileData());
+  }
+
+  /// The quality a new playback of [source] would use, without opening a
+  /// proxy route or contacting the server. Zero means the original file.
+  Future<int> playbackKbps(String source) async {
+    final (:host, :path) = _sourceParts(source);
+    if (!path.startsWith('subsonic/song/') || virtualFor(host) != null) {
+      return 0;
+    }
+    return _streamKbps(await connection(host), path);
+  }
+
   /// A loopback URL for [source]. The player gets its own SMB or WebDAV
   /// connections and the selected Subsonic quality. Other reads get the
   /// original file.
@@ -829,12 +862,8 @@ class NetworkStorageService {
     var suffix = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
     // A Subsonic song streams at the quality of the network it starts on;
     // its route keeps it, so a seek asks the same copy.
-    var kbps = 0;
-    if (playback &&
-        c.protocol == NetworkProtocol.subsonic &&
-        (c.streamWifiKbps > 0 || c.streamMobileKbps > 0) &&
-        path.startsWith('subsonic/song/')) {
-      kbps = c.streamKbps(mobile: await _mobileData());
+    final kbps = playback ? await _streamKbps(c, path) : 0;
+    if (kbps > 0) {
       suffix = networkStreamSuffix(kbps: kbps, suffix: suffix);
     }
     // AVPlayer needs a file-type hint even when a NAS serves generic bytes.
@@ -1817,10 +1846,13 @@ String networkContentType(String name) =>
       'mp3' => 'audio/mpeg',
       'flac' => 'audio/flac',
       'm4a' || 'm4b' || 'mp4' || 'alac' => 'audio/mp4',
-      'aac' => 'audio/aac',
-      'ogg' || 'opus' => 'audio/ogg',
-      'wav' => 'audio/wav',
-      'aif' || 'aiff' => 'audio/aiff',
+      'aac' || 'adts' => 'audio/aac',
+      'ac3' => 'audio/ac3',
+      'ec3' || 'eac3' => 'audio/eac3',
+      'ac4' => 'audio/ac4',
+      'ogg' || 'oga' || 'opus' => 'audio/ogg',
+      'wav' || 'wave' => 'audio/wav',
+      'aif' || 'aiff' || 'aifc' => 'audio/aiff',
       'jpg' || 'jpeg' => 'image/jpeg',
       'png' => 'image/png',
       _ => 'application/octet-stream',

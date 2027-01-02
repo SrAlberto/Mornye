@@ -1146,6 +1146,193 @@ void main() {
     }
   }
 
+  // A tablet on its side, one with a larger interface, then foldables.
+  for (final size in const [
+    Size(1067, 667),
+    Size(853, 533),
+    Size(859, 954),
+    Size(933, 704),
+  ]) {
+    testWidgets('the Material cover moves over the title for the lyrics at '
+        '$size and back', (tester) async {
+      await pumpNowPlaying(tester, theme: AppTheme.light(), size: size);
+      mediaItems.add(item('first'));
+      await settlePlayer(tester);
+
+      final slot = find.byKey(const ValueKey('material-player-cover'));
+      final left = tester.getRect(slot).left;
+      final artwork = find.descendant(
+        of: slot,
+        matching: find.byType(PlayerArtwork),
+      );
+      final title = find.byType(PlayerMetadataTitle);
+      final toggle = find.byKey(const ValueKey('material-lyrics-toggle'));
+      final rest = tester.getRect(artwork);
+      final cover = tester.renderObject(artwork);
+      expect(rest.center.dx, lessThan(size.width / 2));
+
+      Future<void> turn() async {
+        await tester.tap(toggle);
+        for (var i = 0; i < 40; i++) {
+          await completeLyrics(tester);
+          await tester.pump(const Duration(milliseconds: 16));
+          // The arriving cover must not cross the title's edge and jump
+          // back on the last frame, in either direction.
+          expect(
+            tester.getRect(slot).left,
+            inInclusiveRange(left - .001, size.width / 2 + 28.001),
+          );
+          expect(
+            tester.getRect(artwork).overlaps(tester.getRect(title)),
+            isFalse,
+          );
+        }
+        await settlePlayer(tester);
+      }
+
+      await turn();
+      final moved = tester.getRect(artwork);
+      final words = tester.getRect(title);
+      expect(tester.renderObject(artwork), same(cover));
+      expect(moved.left, moreOrLessEquals(size.width / 2 + 28));
+      expect(moved.bottom, lessThan(words.top));
+      expect(moved.shortestSide, greaterThanOrEqualTo(120));
+      expect(
+        tester.getRect(find.byType(SyncedLyricsView)).right,
+        lessThan(moved.left),
+      );
+      expect(find.byType(PlayerPlaybackControls), findsOneWidget);
+
+      await turn();
+      expect(tester.renderObject(artwork), same(cover));
+      expect(tester.getRect(artwork), rectMoreOrLessEquals(rest));
+      expect(find.byType(SyncedLyricsView), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('the wide Material cover reuses its picture every moving frame', (
+    tester,
+  ) async {
+    await pumpNowPlaying(
+      tester,
+      theme: AppTheme.light(),
+      size: const Size(1067, 667),
+    );
+    mediaItems.add(item('first'));
+    await settlePlayer(tester);
+    final artwork = find.descendant(
+      of: find.byKey(const ValueKey('material-player-cover')),
+      matching: find.byType(PlayerArtwork),
+    );
+    final toggle = find.byKey(const ValueKey('material-lyrics-toggle'));
+    const tick = Duration(microseconds: 8333);
+    final rest = tester.getRect(artwork);
+    var builds = 0;
+    for (final opening in [true, false, true]) {
+      final last = tester.getRect(artwork);
+      await tester.tap(toggle);
+      await completeLyrics(tester);
+      expect(tester.getRect(artwork), rectMoreOrLessEquals(last));
+      final element = tester.element(artwork);
+      debugOnRebuildDirtyWidget = (current, _) {
+        if (current == element) builds++;
+      };
+      try {
+        var previous = last;
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(tick);
+          final next = tester.getRect(artwork);
+          expect(
+            next.width,
+            opening ? lessThan(previous.width) : greaterThan(previous.width),
+          );
+          expect(
+            next.overlaps(tester.getRect(find.byType(PlayerMetadataTitle))),
+            isFalse,
+          );
+          previous = next;
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = null;
+      }
+    }
+    expect(builds, 0);
+    await settlePlayer(tester);
+    await tester.tap(toggle);
+    await settlePlayer(tester);
+    expect(tester.getRect(artwork), rectMoreOrLessEquals(rest));
+  });
+
+  for (final size in [const Size(1067, 667), const Size(853, 533)]) {
+    testWidgets(
+      'the wide Material cover settles if motion is disabled mid-flight at $size',
+      (tester) async {
+        final reduced = ValueNotifier(false);
+        addTearDown(reduced.dispose);
+        await pumpNowPlaying(
+          tester,
+          theme: AppTheme.light(),
+          size: size,
+          wrapPlayer: (player) => ValueListenableBuilder(
+            valueListenable: reduced,
+            child: player,
+            builder: (context, reduce, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: reduce),
+              child: child!,
+            ),
+          ),
+        );
+        mediaItems.add(item('first'));
+        await settlePlayer(tester);
+        final artwork = find.byKey(const ValueKey('material-player-cover'));
+        final toggle = find.byKey(const ValueKey('material-lyrics-toggle'));
+        final closed = tester.getRect(artwork);
+        for (final opening in [true, false]) {
+          await tester.tap(toggle);
+          await completeLyrics(tester);
+          await tester.pump(const Duration(milliseconds: 80));
+          reduced.value = true;
+          await tester.pump();
+          final stopped = tester.getRect(artwork);
+          final controls = find.byType(PlayerPlaybackControls);
+          final pausedAt = tester.getRect(controls);
+          await settlePlayer(tester);
+          expect(stopped, rectMoreOrLessEquals(tester.getRect(artwork)));
+          expect(pausedAt, rectMoreOrLessEquals(tester.getRect(controls)));
+          if (opening) {
+            expect(stopped.left, moreOrLessEquals(size.width / 2 + 28));
+          } else {
+            expect(stopped, rectMoreOrLessEquals(closed));
+          }
+          reduced.value = false;
+          await tester.pump();
+        }
+      },
+    );
+  }
+
+  testWidgets('a foldable held upright has one full-screen cover to fly', (
+    tester,
+  ) async {
+    await pumpNowPlaying(
+      tester,
+      theme: AppTheme.light(),
+      size: const Size(859, 954),
+    );
+    mediaItems.add(item('first'));
+    ProviderScope.containerOf(
+      tester.element(find.byType(NowPlayingScreen)),
+    ).read(settingsProvider.notifier).setPlayerCoverStyle('fullscreen');
+    await settlePlayer(tester);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Hero && widget.tag == kNowPlayingArtworkHeroTag,
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('Material plays motion artwork only as the full-screen cover', (
     tester,
   ) async {
@@ -2181,6 +2368,65 @@ void main() {
     });
   }
 
+  for (final (mornye, landscape) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets('the lyric fade stops with the controls when motion changes '
+        '(Mornye: $mornye, landscape: $landscape)', (tester) async {
+      final reduced = ValueNotifier(false);
+      addTearDown(reduced.dispose);
+      await pumpNowPlaying(
+        tester,
+        theme: mornye ? MornyeTheme.build(Brightness.dark) : AppTheme.light(),
+        size: landscape ? const Size(852, 393) : const Size(393, 852),
+        playback: PlaybackState(playing: true),
+        blur: true,
+        wrapPlayer: (player) => ValueListenableBuilder(
+          valueListenable: reduced,
+          child: player,
+          builder: (context, reduce, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(reduceMotion: reduce),
+            child: child!,
+          ),
+        ),
+      );
+      mediaItems.add(item('many'));
+      await settlePlayer(tester);
+      final toggle = mornye
+          ? findAppIcon(CupertinoIcons.quote_bubble)
+          : find.byKey(const ValueKey('material-lyrics-toggle'));
+      await tester.tap(toggle);
+      await completeLyrics(tester);
+      await settlePlayer(tester);
+      final list = find.bySubtype<ListView>();
+      final previous = tester.element(list);
+      final frost = find.byType(TopBarFrost);
+      final mask = find.ancestor(
+        of: list,
+        matching: find.byType(MornyeLyricsFadeMask),
+      );
+      bool exposed() => mornye
+          ? tester.widget<MornyeLyricsFadeMask>(mask).opaque
+          : tester.getSize(frost).height == 0;
+      expect(exposed(), isFalse);
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(toggle.hitTestable(), findsNothing);
+      expect(exposed(), isFalse);
+      reduced.value = true;
+      await tester.pump();
+      expect(exposed(), isTrue);
+      reduced.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(exposed(), isTrue);
+      expect(tester.element(list), same(previous));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   for (final landscape in [false, true]) {
     testWidgets('Mornye lyrics run to the edge of the screen behind their '
         'hidden controls (landscape: $landscape)', (tester) async {
@@ -2622,7 +2868,8 @@ void main() {
             final label = tester.widget<MornyePlaybackTime>(
               find.byKey(const ValueKey('elapsed:first')),
             );
-            expect(label.seconds, seconds.floor());
+            // The preview is in whole milliseconds.
+            expect(label.seconds, (seconds * 1000).round() ~/ 1000);
           }
 
           final gesture = await tester.startGesture(point(0.02));
@@ -2754,8 +3001,8 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(await wordPixels(), firstWord);
 
-    // The break counts down to the line's arrival, 300 ms before it is sung.
-    for (final (milliseconds, alpha) in [(33233, 0.25), (36467, 1.0)]) {
+    // The break counts down to the line's arrival, 400 ms before it is sung.
+    for (final (milliseconds, alpha) in [(33200, 0.25), (36400, 1.0)]) {
       await preview(milliseconds);
       final dot = tester.widget<AnimatedContainer>(
         find.byKey(const ValueKey('lyric-gap-dot-1')),
@@ -4027,71 +4274,72 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'Mornye Details keeps long values readable and Done visible while scrolling',
-    (tester) async {
-      final rights = List.filled(10, 'A long copyright value').join(' ');
-      metadataOverrides = {
-        'title': 'First',
-        'artist': 'Artist',
-        'album': 'Album',
-        'genre': 'Rock',
-        'composer': 'Composer',
-        'isrc': 'USAAA2600001',
-        'copyright': rights,
-        'format': 'flac',
-        'sample_rate': 96000,
-        'bit_depth': 24,
-      };
-      await pumpNowPlaying(
-        tester,
-        theme: MornyeTheme.build(Brightness.light),
-        size: const Size(393, 780),
-      );
-      mediaItems.add(
-        item('first').copyWith(extras: {'source': '/library/first.flac'}),
-      );
-      await settlePlayer(tester);
-      await tester.tap(findAppIcon(CupertinoIcons.ellipsis).hitTestable());
-      await settlePlayer(tester);
-      await tester.tap(find.text('Details'));
-      await settlePlayer(tester);
-      final sheet = find.byType(MornyePlayerDetailsSheet);
-      expect(sheet, findsOneWidget);
-      expect(Theme.of(tester.element(sheet)).brightness, Brightness.dark);
-      expect(
-        find.descendant(of: sheet, matching: find.byType(Card)),
-        findsNothing,
-      );
-      expect(
-        find.descendant(of: sheet, matching: find.byType(MornyeGlass)),
-        findsOneWidget,
-      );
-      final titleRow = find.widgetWithText(MornyeMetadataRow, 'Title');
-      expect(
-        tester
-            .getTopLeft(
-              find.descendant(of: titleRow, matching: find.text('First')),
-            )
-            .dy,
-        greaterThan(tester.getBottomLeft(find.text('Title')).dy),
-      );
-      await tester.scrollUntilVisible(
-        find.text(rights),
-        200,
-        scrollable: find.descendant(
-          of: sheet,
-          matching: find.byType(Scrollable),
-        ),
-      );
-      expect(tester.getSize(find.text(rights)).height, greaterThan(40));
-      expect(find.text('Done').hitTestable(), findsOneWidget);
-      await tester.tap(find.text('Done'));
-      await settlePlayer(tester);
-      expect(sheet, findsNothing);
-      expect(tester.takeException(), isNull);
-    },
-  );
+  testWidgets('Mornye Details keeps long values readable while scrolling', (
+    tester,
+  ) async {
+    final rights = List.filled(10, 'A long copyright value').join(' ');
+    metadataOverrides = {
+      'title': 'First',
+      'artist': 'Artist',
+      'album': 'Album',
+      'genre': 'Rock',
+      'composer': 'Composer',
+      'isrc': 'USAAA2600001',
+      'copyright': rights,
+      'format': 'flac',
+      'sample_rate': 96000,
+      'bit_depth': 24,
+    };
+    await pumpNowPlaying(
+      tester,
+      theme: MornyeTheme.build(Brightness.light),
+      size: const Size(393, 780),
+    );
+    mediaItems.add(
+      item('first').copyWith(extras: {'source': '/library/first.flac'}),
+    );
+    await settlePlayer(tester);
+    await tester.tap(findAppIcon(CupertinoIcons.ellipsis).hitTestable());
+    await settlePlayer(tester);
+    await tester.tap(find.text('Details'));
+    await settlePlayer(tester);
+    final sheet = find.byType(MornyePlayerDetailsSheet);
+    expect(sheet, findsOneWidget);
+    expect(Theme.of(tester.element(sheet)).brightness, Brightness.dark);
+    expect(
+      find.descendant(of: sheet, matching: find.byType(Card)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: sheet, matching: find.byType(MornyeGlass)),
+      findsNothing,
+    );
+    // The panel is the shared sheet's, once.
+    expect(
+      find.ancestor(of: sheet, matching: find.byType(MornyeGlass)),
+      findsOneWidget,
+    );
+    final albumRow = find.widgetWithText(MornyeMetadataRow, 'Album');
+    expect(
+      find.descendant(of: albumRow, matching: find.text('Album')),
+      findsNWidgets(2),
+    );
+    await tester.scrollUntilVisible(
+      find.text(rights),
+      200,
+      scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)),
+    );
+    expect(tester.getSize(find.text(rights)).height, greaterThan(40));
+    // Too long for the label's line, so it goes under it.
+    expect(
+      tester.getTopLeft(find.text(rights)).dy,
+      greaterThan(tester.getCenter(find.text('Copyright')).dy),
+    );
+    Navigator.of(tester.element(sheet)).pop();
+    await settlePlayer(tester);
+    expect(sheet, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'Mornye star shares Library favorites across tracks and compact headers',
@@ -7253,8 +7501,8 @@ void main() {
         ),
         matching: find.byType(CustomPaint),
       );
-      // The next lead comes 300 ms before it is sung.
-      for (final milliseconds in [1500, 2500, 6699, 6700, 8000, 6699]) {
+      // The next lead comes 400 ms before it is sung.
+      for (final milliseconds in [1500, 2500, 6599, 6600, 8000, 6599]) {
         playback.add(
           PlaybackState(
             playing: false,
@@ -7263,7 +7511,7 @@ void main() {
           ),
         );
         await settlePlayer(tester);
-        final text = milliseconds < 6700 ? 'Held' : 'Next';
+        final text = milliseconds < 6600 ? 'Held' : 'Next';
         expect(timed(text), findsOneWidget);
         final opacity = tester.widget<AnimatedOpacity>(
           find

@@ -21,6 +21,7 @@ import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/repainting_slide_transition.dart';
 import 'package:mornye/widgets/swipe_glyph.dart';
 import 'package:mornye/widgets/swipe_progress_haptic.dart';
 
@@ -219,7 +220,12 @@ class _QueueSwipeState extends State<QueueSwipe>
   // A vertical scroll mounts many rows without ever swiping them. Only a
   // winning horizontal drag needs a ticker and a haptic clock.
   AnimationController? _offset;
+  int _side = 0;
+  bool _armed = false;
   late final _haptic = SwipeProgressHaptic();
+  static const _resistance = 0.3;
+  // An action left exposed by a returning row is not a fresh swipe.
+  double _caughtSide = 0;
   double _drag = 0;
   double _width = 0;
   bool? _insidePager;
@@ -333,7 +339,7 @@ class _QueueSwipeState extends State<QueueSwipe>
     final distance = drag.abs();
     final travel = distance <= threshold
         ? distance
-        : threshold + (distance - threshold) * 0.3;
+        : threshold + (distance - threshold) * _resistance;
     return drag.sign * math.min(travel, _width / 2);
   }
 
@@ -370,14 +376,21 @@ class _QueueSwipeState extends State<QueueSwipe>
   void _onStart(DragStartDetails details) {
     if (_offset == null) {
       setState(
-        () =>
-            _offset = AnimationController.unbounded(vsync: this)
-              ..addListener(_turnPage),
+        () => _offset = AnimationController.unbounded(vsync: this)
+          ..addListener(_turnPage)
+          ..addListener(_syncStrip),
       );
     }
     final controller = _offset!..stop();
     _width = context.size?.width ?? 0;
-    _drag = controller.value;
+    // Undo the resistance once. Applying it to the displayed offset again
+    // would jump toward rest on the first move after catching the spring.
+    final offset = controller.value;
+    final excess = offset.abs() - _threshold;
+    _caughtSide = excess >= 0 ? offset.sign : 0;
+    _drag = excess > 0
+        ? offset.sign * (_threshold + excess / _resistance)
+        : offset;
     _speed = 0;
     _movedAt = details.sourceTimeStamp;
   }
@@ -394,7 +407,9 @@ class _QueueSwipeState extends State<QueueSwipe>
     // a swipe the row does not offer.
     if (_drag != 0 && !_offers(_drag)) _drag = 0;
     _measureSpeed(details);
+    if (_drag * _caughtSide < _threshold) _caughtSide = 0;
     _offset!.value = _visualOffset(_drag);
+    if (_caughtSide != 0) return;
     if (_drag.abs() >= QueueSwipe.pageDistance(_width)) {
       if (_pageBeyond(_drag) case final position?) {
         _haptic.letGo();
@@ -409,8 +424,25 @@ class _QueueSwipeState extends State<QueueSwipe>
     }
     // A flick runs no action, so it announces none until the finger stops.
     _stopping = Timer(const Duration(milliseconds: 50), () {
-      setState(() => _speed = 0);
+      _speed = 0;
+      _syncStrip();
       _haptic.update(_drag / _threshold);
+    });
+  }
+
+  // Movement itself only updates the translation, clip and glyph. Rebuild
+  // when another action comes into view or its colour changes.
+  void _syncStrip() {
+    final side = _offset!.value.sign.toInt();
+    final armed =
+        !_turning &&
+        _caughtSide == 0 &&
+        _drag.abs() >= _threshold &&
+        !_flicking;
+    if (side == _side && armed == _armed) return;
+    setState(() {
+      _side = side;
+      _armed = armed;
     });
   }
 
@@ -475,6 +507,10 @@ class _QueueSwipeState extends State<QueueSwipe>
   void _onEnd(DragEndDetails details) {
     final drag = _drag;
     final velocity = details.primaryVelocity ?? 0;
+    if (_caughtSide != 0) {
+      _settle(_rowVelocity(drag, velocity));
+      return;
+    }
     if (_turning) {
       _letPageGo(velocity);
       return;
@@ -506,7 +542,21 @@ class _QueueSwipeState extends State<QueueSwipe>
   double _rowVelocity(double drag, double velocity) {
     final distance = drag.abs();
     if (distance <= _threshold) return velocity;
-    return _visualOffset(drag).abs() < _width / 2 ? velocity * 0.3 : 0;
+    return _visualOffset(drag).abs() < _width / 2 ? velocity * _resistance : 0;
+  }
+
+  void _cancel() {
+    if (_turning) {
+      // Return even after passing the halfway point. A cancelled pointer
+      // carries no intention to turn the page.
+      if (_turned == 0) {
+        _page?.cancel();
+        _page = null;
+      }
+      _letPageGo(-_leftAt.sign * _turnVelocity);
+    } else {
+      _settle();
+    }
   }
 
   /// Returns the row to rest from the [velocity] it had when the finger let
@@ -519,14 +569,16 @@ class _QueueSwipeState extends State<QueueSwipe>
     final controller = _offset;
     if (controller == null || controller.isAnimating || !mounted) return;
     _haptic.reset();
+    _caughtSide = 0;
     _drag = 0;
+    _syncStrip();
     _springBack(velocity);
   }
 
   void _springBack([double velocity = 0]) {
     final controller = _offset!;
     final offset = controller.value;
-    if (offset == 0 && velocity == 0) return;
+    if (offset == 0) return;
     if (MediaQuery.disableAnimationsOf(context)) {
       controller.value = 0;
       return;
@@ -535,7 +587,7 @@ class _QueueSwipeState extends State<QueueSwipe>
         ? MornyeMotion.standardSpring
         : MotionPace.spring(_returnSpring);
     final limit = math.sqrt(spring.stiffness / spring.mass) * offset.abs();
-    final start = velocity.sign == offset.sign || offset == 0
+    final start = velocity.sign == offset.sign
         ? velocity
         : velocity.clamp(-limit, limit);
     // The spring stops within half a pixel; land exactly on rest unless a
@@ -558,7 +610,8 @@ class _QueueSwipeState extends State<QueueSwipe>
   void _reset() {
     _stopping?.cancel();
     _haptic.reset();
-    if (_turning) _letPageGo(0);
+    if (_turning) _cancel();
+    _caughtSide = 0;
     _drag = 0;
     _offset?.value = 0;
   }
@@ -609,26 +662,27 @@ class _QueueSwipeState extends State<QueueSwipe>
                         ..allowTravel = _offers
                         ..onStart = _onStart
                         ..onUpdate = _onUpdate
-                        ..onEnd = _onEnd
-                        ..onCancel = _settle,
+                        ..onEnd = (details) {
+                          if (recognizer._cancelled) {
+                            _cancel();
+                          } else {
+                            _onEnd(details);
+                          }
+                        }
+                        ..onCancel = _cancel,
                     ),
               }
             : const {},
-        child: AnimatedBuilder(
-          animation: _offset ?? kAlwaysDismissedAnimation,
-          child: widget.child,
-          builder: (context, child) {
-            final offset = _offset?.value ?? 0.0;
-            return Stack(
-              children: [
-                if (offset != 0)
-                  Positioned.fill(
-                    child: ExcludeSemantics(child: _strip(context, offset)),
-                  ),
-                Transform.translate(offset: Offset(offset, 0), child: child),
-              ],
-            );
-          },
+        child: Stack(
+          children: [
+            if (_side != 0)
+              Positioned.fill(child: ExcludeSemantics(child: _strip(context))),
+            RepaintingTranslation(
+              direction: AxisDirection.right,
+              distance: _offset,
+              child: widget.child,
+            ),
+          ],
         ),
       ),
     );
@@ -636,11 +690,10 @@ class _QueueSwipeState extends State<QueueSwipe>
 
   /// The strip the row uncovers: it fills the gap between the row's edge
   /// and where the row now starts, and names the action.
-  Widget _strip(BuildContext context, double offset) {
-    final playNext = _playsNext(offset);
-    final reached = _drag.abs() >= _threshold && !_flicking;
-    final progress = (_drag.abs() / _threshold).clamp(0.0, 1.0);
-    final fromLeft = offset > 0;
+  Widget _strip(BuildContext context) {
+    final playNext = _playsNext(_side.toDouble());
+    final reached = _armed;
+    final fromLeft = _side > 0;
     final label = playNext
         ? context.l10n.trackPlayNext
         : context.l10n.trackAddToQueue;
@@ -654,36 +707,32 @@ class _QueueSwipeState extends State<QueueSwipe>
         playNext ? CupertinoColors.systemIndigo : CupertinoColors.systemOrange,
         context,
       );
-      return Align(
-        alignment: align,
-        child: SizedBox(
-          width: offset.abs(),
-          child: ClipRect(
-            child: ColoredBox(
-              color: color,
-              child: OverflowBox(
-                minWidth: 0,
-                maxWidth: double.infinity,
-                alignment: align,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      AppIcon.adaptive(icon, color: CupertinoColors.white),
-                      const SizedBox(height: 2),
-                      Text(
-                        label,
-                        maxLines: 1,
-                        style: const TextStyle(
-                          color: CupertinoColors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
+      return ClipRRect(
+        clipBehavior: Clip.hardEdge,
+        clipper: _StripClip(_offset!, BorderRadius.zero),
+        child: ColoredBox(
+          color: color,
+          child: OverflowBox(
+            minWidth: 0,
+            maxWidth: double.infinity,
+            alignment: align,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AppIcon.adaptive(icon, color: CupertinoColors.white),
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    style: const TextStyle(
+                      color: CupertinoColors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
@@ -702,7 +751,9 @@ class _QueueSwipeState extends State<QueueSwipe>
     final onFill = playNext
         ? (reached ? colorScheme.onPrimary : colorScheme.onPrimaryContainer)
         : (reached ? colorScheme.onTertiary : colorScheme.onTertiaryContainer);
-    final scale = expressive ? 0.7 + 0.45 * progress : 1.0;
+    final scale = expressive
+        ? SwipeGlyph.growth(_offset!, _threshold)
+        : kAlwaysCompleteAnimation;
     // The fill deepens on the fast effects spring.
     final deepen = AppMotion.effectsFast(
       context,
@@ -710,41 +761,35 @@ class _QueueSwipeState extends State<QueueSwipe>
     );
     return Padding(
       padding: widget.margin,
-      child: Align(
-        alignment: align,
-        child: SizedBox(
-          width: offset.abs(),
-          child: ClipRRect(
-            borderRadius: widget.borderRadius,
-            child: AnimatedContainer(
-              duration: deepen.duration,
-              curve: deepen.curve,
-              color: fill,
-              child: OverflowBox(
-                minWidth: 0,
-                maxWidth: double.infinity,
-                alignment: align,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SwipeGlyph(
-                        scale: scale,
-                        armed: reached,
-                        child: AppIcon(icon, color: onFill),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        label,
-                        maxLines: 1,
-                        style: Theme.of(
-                          context,
-                        ).textTheme.labelLarge?.copyWith(color: onFill),
-                      ),
-                    ],
+      child: ClipRRect(
+        clipper: _StripClip(_offset!, widget.borderRadius),
+        child: AnimatedContainer(
+          duration: deepen.duration,
+          curve: deepen.curve,
+          color: fill,
+          child: OverflowBox(
+            minWidth: 0,
+            maxWidth: double.infinity,
+            alignment: align,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SwipeGlyph(
+                    scale: scale,
+                    armed: reached,
+                    child: AppIcon(icon, color: onFill),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.labelLarge?.copyWith(color: onFill),
+                  ),
+                ],
               ),
             ),
           ),
@@ -752,6 +797,25 @@ class _QueueSwipeState extends State<QueueSwipe>
       ),
     );
   }
+}
+
+class _StripClip extends CustomClipper<RRect> {
+  _StripClip(this.offset, this.corners) : super(reclip: offset);
+
+  final Animation<double> offset;
+  final BorderRadius corners;
+
+  @override
+  RRect getClip(Size size) {
+    final distance = offset.value;
+    final width = math.min(size.width, distance.abs());
+    final left = distance > 0 ? 0.0 : size.width - width;
+    return corners.toRRect(Rect.fromLTWH(left, 0, width, size.height));
+  }
+
+  @override
+  bool shouldReclip(_StripClip oldClipper) =>
+      oldClipper.offset != offset || oldClipper.corners != corners;
 }
 
 class _QueueSwipeScope extends InheritedWidget {
@@ -823,6 +887,7 @@ class SidewaysDragRecognizer extends HorizontalDragGestureRecognizer {
   bool Function(double dx)? allowTravel;
   final _origins = <int, Offset>{};
   Offset _travel = Offset.zero;
+  bool _cancelled = false;
 
   @override
   bool isPointerAllowed(PointerEvent event) =>
@@ -838,6 +903,8 @@ class SidewaysDragRecognizer extends HorizontalDragGestureRecognizer {
 
   @override
   void handleEvent(PointerEvent event) {
+    // Once accepted, Flutter reports even a cancelled pointer as onEnd.
+    _cancelled = event is PointerCancelEvent;
     if (event is PointerMoveEvent) {
       if (_origins[event.pointer] case final origin?) {
         _travel = event.position - origin;

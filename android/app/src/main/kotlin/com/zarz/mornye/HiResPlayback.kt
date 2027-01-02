@@ -26,7 +26,7 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
     private var token = 0
     private var pending: ByteBuffer? = null
     private var playing = false
-    private var failed = false
+    private var failedReason: String? = null
     private var needsSeek = false
     private var baseUs = 0L
     private var pausedUs = 0L
@@ -50,23 +50,31 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
                     "seek" -> {
                         val wasPlaying = playing
                         pause()
-                        pausedUs = ((call.argument<Number>("position")?.toLong() ?: 0) * 1000)
-                            .coerceIn(0, source?.durationUs ?: 0)
+                        pausedUs = withinSource((call.argument<Number>("position")?.toLong() ?: 0) * 1000)
                         if (wasPlaying) resume()
                         null
                     }
                     "position" -> positionUs() / 1000
-                    "status" -> mapOf("token" to token, "reason" to when {
-                        failed -> "route_changed"
+                    "status" -> mapOf("token" to token, "reason" to (failedReason ?: when {
                         output == 0L -> "idle"
                         playing -> "active"
                         else -> "ready"
-                    })
+                    }))
                     "stop" -> { close(); null }
                     else -> error("Unknown hi-res command")
                 }
                 done(result, null)
-            } catch (error: Exception) { done(null, error.message ?: "AAudio output failed") }
+            } catch (error: DecoderFailure) {
+                // A command has a caller waiting for its result. Report once,
+                // without racing a second error through the event stream.
+                fail("AAudio decoder failed", "decode_failed", notify = false)
+                done(failedReason, "AAudio decoder failed")
+            } catch (error: Exception) {
+                // A failed start can reach Dart before the device callback.
+                // Never redirect a removed headset to the speaker.
+                if (output != 0L && deviceRemoved()) fail("AAudio device disconnected", notify = false)
+                done(failedReason, error.message ?: "AAudio output failed")
+            }
         }
     }
 
@@ -127,10 +135,17 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
         }
     }
 
+    private class DecoderFailure(cause: Exception) : Exception(cause)
+
+    // Keep decoder errors separate from writes and timestamps. The latter
+    // can mean that headphones were unplugged and must leave playback paused.
+    private inline fun <T> decode(block: () -> T): T =
+        try { block() } catch (error: Exception) { throw DecoderFailure(error) }
+
     private fun fill() {
         val pcm = requireNotNull(source)
         repeat(8) {
-            if (pending == null) pending = pcm.read(bits)
+            if (pending == null) pending = decode { pcm.read(bits) }
             val data = pending ?: return
             val frame = pcm.channels * (bits / 8)
             val remaining = minOf(data.remaining(), 65536) / frame * frame
@@ -142,9 +157,10 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
         }
     }
     private fun resume() {
-        check(!failed && output != 0L) { "AAudio route changed; reopen track" }
+        check(failedReason != "decode_failed") { "AAudio decoder failed" }
+        check(failedReason == null && output != 0L) { "AAudio route changed; reopen track" }
         if (needsSeek) {
-            source?.seek(pausedUs)
+            decode { source?.seek(pausedUs) }
             baseUs = pausedUs
             pending = null
             writtenFrames = 0
@@ -161,8 +177,13 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
     private fun positionUs(): Long {
         if (needsSeek || output == 0L) return pausedUs
         val pcm = source ?: return pausedUs
-        pausedUs = (baseUs + NativeAudio.framesOboe(output) * 1000000 / pcm.rate).coerceAtMost(pcm.durationUs)
+        pausedUs = withinSource(baseUs + NativeAudio.framesOboe(output) * 1000000 / pcm.rate)
         return pausedUs
+    }
+    /** Some files do not say how long they are. */
+    private fun withinSource(positionUs: Long): Long {
+        val duration = source?.durationUs ?: 0
+        return if (duration > 0) positionUs.coerceIn(0, duration) else positionUs.coerceAtLeast(0)
     }
     private fun pause() {
         if (!needsSeek) pausedUs = runCatching { positionUs() }.getOrDefault(pausedUs)
@@ -185,23 +206,31 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
                 } else {
                     val bufferedMs = ((writtenFrames - playedFrames).coerceAtLeast(0L) * 1000L) /
                         pcm.rate.toLong().coerceAtLeast(1L)
-                    val delayMs = if (!pcm.ended && pending == null && bufferedMs > 80L) {
+                    val delayMs = if (!pcm.ended && bufferedMs > 80L) {
                         (bufferedMs / 4L).coerceIn(15L, 40L)
                     } else {
                         5L
                     }
                     worker.postDelayed(this, delayMs)
                 }
+            } catch (error: DecoderFailure) {
+                fail("AAudio decoder failed", "decode_failed")
             } catch (error: Exception) { fail(error.message ?: "AAudio error") }
         }
     }
-    private fun fail(reason: String) {
+    // Only query the route on failure, never on the normal refill path.
+    private fun deviceRemoved() = device > 0 && runCatching {
+        manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.id == device }
+    }.getOrDefault(true)
+
+    private fun fail(reason: String, eventReason: String = "route_changed", notify: Boolean = true) {
         android.util.Log.w("HiResPlayback", reason)
         runCatching { pause() }
-        failed = true
+        val cause = if (eventReason == "decode_failed" && deviceRemoved()) "route_changed" else eventReason
+        failedReason = cause
         if (output != 0L) NativeAudio.closeOboe(output)
         output = 0
-        emit(mapOf("token" to token, "event" to "paused", "reason" to "route_changed"))
+        if (notify) emit(mapOf("token" to token, "event" to "paused", "reason" to cause))
     }
     private fun close() {
         runCatching { pause() }
@@ -210,7 +239,7 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
         source?.close()
         source = null
         pending = null
-        failed = false
+        failedReason = null
         needsSeek = false
         baseUs = 0
         pausedUs = 0

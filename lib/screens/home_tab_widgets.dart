@@ -165,7 +165,7 @@ class _SearchProviderDropdown extends ConsumerWidget {
             child: isProviderLoading
                 ? AppLoadingIndicator(size: 18, color: colorScheme.primary)
                 : Icon(
-                    Icons.search_off,
+                    context.adaptiveIcon(Icons.search_off),
                     size: 20,
                     color: colorScheme.onSurfaceVariant,
                   ),
@@ -255,7 +255,7 @@ class _SearchProviderDropdown extends ConsumerWidget {
                   ] else ...[
                     const SizedBox(width: 2),
                     Icon(
-                      Icons.arrow_drop_down,
+                      context.adaptiveIcon(Icons.arrow_drop_down),
                       size: 16,
                       color: colorScheme.onSurfaceVariant,
                     ),
@@ -567,8 +567,14 @@ class _TrackItemWithStatus extends ConsumerWidget {
                   held: true,
                   hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,
                 ),
-            splashColor: colorScheme.primary.withValues(alpha: 0.12),
-            highlightColor: colorScheme.primary.withValues(alpha: 0.08),
+            splashColor: rowSplash(
+              context,
+              colorScheme.primary.withValues(alpha: 0.12),
+            ),
+            highlightColor: rowHighlight(
+              context,
+              colorScheme.primary.withValues(alpha: 0.08),
+            ),
             child: Padding(
               padding: EdgeInsetsDirectional.fromSTEB(
                 12,
@@ -599,7 +605,7 @@ class _TrackItemWithStatus extends ConsumerWidget {
                             height: thumbHeight,
                             color: colorScheme.surfaceContainerHighest,
                             child: Icon(
-                              Icons.music_note,
+                              context.adaptiveIcon(Icons.music_note),
                               color: colorScheme.onSurfaceVariant,
                             ),
                           ),
@@ -705,7 +711,10 @@ class _TrackItemWithStatus extends ConsumerWidget {
           // The preview glyph takes the middle when there is one.
           child: track.hasPreview
               ? null
-              : Icon(Icons.music_note, color: colorScheme.onSurfaceVariant),
+              : Icon(
+                  context.adaptiveIcon(Icons.music_note),
+                  color: colorScheme.onSurfaceVariant,
+                ),
         ),
       ),
     );
@@ -967,7 +976,7 @@ class _CollectionItemWidget extends StatelessWidget {
             ? colorScheme.surfaceContainerHigh
             : colorScheme.surfaceContainerHighest,
         child: Icon(
-          placeholderIcon,
+          context.adaptiveIcon(placeholderIcon),
           color: tonalArtist
               ? colorScheme.onSecondaryContainer
               : colorScheme.onSurfaceVariant,
@@ -1040,8 +1049,14 @@ class _CollectionItemWidget extends StatelessWidget {
       children: [
         InkWell(
           onTap: onTap,
-          splashColor: colorScheme.primary.withValues(alpha: 0.12),
-          highlightColor: colorScheme.primary.withValues(alpha: 0.08),
+          splashColor: rowSplash(
+            context,
+            colorScheme.primary.withValues(alpha: 0.12),
+          ),
+          highlightColor: rowHighlight(
+            context,
+            colorScheme.primary.withValues(alpha: 0.08),
+          ),
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: 12,
@@ -1079,7 +1094,7 @@ class _CollectionItemWidget extends StatelessWidget {
                 ),
                 if (!context.isMornye)
                   Icon(
-                    Icons.chevron_right,
+                    context.adaptiveIcon(Icons.chevron_right),
                     color: colorScheme.onSurfaceVariant,
                     size: 24,
                   ),
@@ -1207,13 +1222,13 @@ class _DownloadedOrRemoteCover extends StatelessWidget {
     this.fallbackIconSize = 24,
   });
 
-  Widget _fallback() {
+  Widget _fallback(BuildContext context) {
     return Container(
       width: width,
       height: height,
       color: colorScheme.surfaceContainerHighest,
       child: Icon(
-        fallbackIcon,
+        context.adaptiveIcon(fallbackIcon),
         color: colorScheme.onSurfaceVariant,
         size: fallbackIconSize,
       ),
@@ -1242,7 +1257,7 @@ class _DownloadedOrRemoteCover extends StatelessWidget {
             cacheHeight: cacheHeight,
             gaplessPlayback: true,
             filterQuality: FilterQuality.low,
-            errorBuilder: (_, _, _) => _fallback(),
+            errorBuilder: (context, _, _) => _fallback(context),
           );
         } else if (remote != null && remote.isNotEmpty) {
           child = LocalOrNetworkCoverImage(
@@ -1250,10 +1265,10 @@ class _DownloadedOrRemoteCover extends StatelessWidget {
             width: width,
             height: height,
             networkCacheWidth: cacheWidth,
-            placeholder: (_) => _fallback(),
+            placeholder: _fallback,
           );
         } else {
-          child = _fallback();
+          child = _fallback(context);
         }
 
         return ClipRRect(borderRadius: borderRadius, child: child);
@@ -1534,7 +1549,7 @@ class _QuickPicksPageViewState extends State<_QuickPicksPageView> {
                           height: coverSize,
                           color: placeholderFill,
                           child: Icon(
-                            Icons.music_note,
+                            context.adaptiveIcon(Icons.music_note),
                             color: widget.colorScheme.onSurfaceVariant,
                             size: 24,
                           ),
@@ -1545,7 +1560,7 @@ class _QuickPicksPageViewState extends State<_QuickPicksPageView> {
                         height: coverSize,
                         color: placeholderFill,
                         child: Icon(
-                          Icons.music_note,
+                          context.adaptiveIcon(Icons.music_note),
                           color: widget.colorScheme.onSurfaceVariant,
                           size: 24,
                         ),

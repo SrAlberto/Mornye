@@ -4,6 +4,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/routes/now_playing_route.dart';
+import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/widgets/settings_group.dart' show materialPhoneLayout;
 
@@ -19,13 +20,25 @@ bool playerMorphsParts(BuildContext context) {
 /// Whether the player route holding [context] grows out of the mini player
 /// part by part, so its cover must not fly as a Hero.
 bool playerGrowsByParts(BuildContext context) =>
+    _growsFromCard(context) &&
+    context.getInheritedWidgetOfExactType<PlayerMovesWhole>() == null;
+
+bool _growsFromCard(BuildContext context) =>
     playerMorphsParts(context) &&
     (NowPlayingRoute.maybeOf(context)?.morphsParts(context) ?? false);
+
+/// Under a [PlayerMorphRole.page] part no other part moves on its own.
+class PlayerMovesWhole extends InheritedWidget {
+  const PlayerMovesWhole({super.key, required super.child});
+
+  @override
+  bool updateShouldNotify(PlayerMovesWhole oldWidget) => false;
+}
 
 /// The Hero tag of the player's cover. Growing part by part, it matches no
 /// mini player cover, so none flies over the page.
 Object playerCoverHeroTag(BuildContext context) =>
-    playerGrowsByParts(context) ? _coverInPlace : kNowPlayingArtworkHeroTag;
+    _growsFromCard(context) ? _coverInPlace : kNowPlayingArtworkHeroTag;
 
 const _coverInPlace = 'now-playing-artwork-in-place';
 
@@ -36,9 +49,17 @@ enum PlayerMorphRole {
   /// the surface grows.
   cover,
 
-  /// The title and artist: from beside the cover, at the mini player's size,
-  /// to under it at their own.
+  /// The title with the lines under it: from beside the cover, at the mini
+  /// player's size, to under it at their own.
   title,
+
+  /// The title's own lines, inside [title]: the first stays whole, and the
+  /// second, which the mini player lacks, fades in.
+  titleLines,
+
+  /// The artist, inside [title]: from the mini player's artist line to its
+  /// own place under the title.
+  artist,
 
   /// Seek bar, controls and footer: just under the title as it is drawn,
   /// fading as they pass under the surface's bottom edge.
@@ -47,15 +68,57 @@ enum PlayerMorphRole {
   /// The top bar: on the surface's top edge, fading in over the second
   /// half.
   topBar,
+
+  /// A page whose parts may stand anywhere, as one people put together: all
+  /// of it on the surface's top edge, in as the mini player's copy goes.
+  page,
 }
 
+/// The mini player's artist line: its font size, as drawn, and how far its
+/// baseline is below the title's.
+typedef MiniPlayerArtist = ({double fontSize, double gap});
+
 /// The mini player's title line: where it is, its font size, as drawn, and
-/// how far below its top its first baseline is.
-typedef MiniPlayerTitle = ({Rect bounds, double fontSize, double baseline});
+/// how far below its top its first baseline is. [artist] is null while the
+/// line under it says something else than the page's.
+typedef MiniPlayerTitle = ({
+  Rect bounds,
+  double fontSize,
+  double baseline,
+  MiniPlayerArtist? artist,
+});
 
 /// How far open the mini player's copy hands its cover and title over to
-/// the page's own: a cut, since the two use other fonts and crops.
+/// the page's own: a cut, once the copy's title wears the page's letters.
 const playerMorphHandOver = 0.18;
+
+/// The [mini] title style on its way to the page's: its weight, spacing and
+/// axes come in as [fading] goes to 0, in steps so few frames lay out text.
+TextStyle playerMorphTitleStyle(
+  TextTheme theme,
+  TextStyle mini,
+  double fading,
+) {
+  final page = theme.headlineSmall;
+  final share = ((1 - fading) * 6).round() / 6;
+  if (page == null || share == 0) return mini;
+  final axes = page.fontVariations;
+  final lands = mini.copyWith(
+    fontWeight: FontWeight.bold,
+    letterSpacing:
+        (page.letterSpacing ?? 0) *
+        (mini.fontSize ?? 16) /
+        (page.fontSize ?? 24),
+    fontVariations: axes,
+  );
+  // An axis the mini player leaves alone starts at 0, not halfway.
+  final leaves = mini.fontVariations != null || axes == null
+      ? mini
+      : mini.copyWith(
+          fontVariations: [for (final v in axes) FontVariation(v.axis, 0)],
+        );
+  return TextStyle.lerp(leaves, lands, share)!;
+}
 
 /// What a phone's copy of the mini player shows over a growing player: its
 /// cover and lines while [held], its buttons faded to [fading].
@@ -64,19 +127,37 @@ class PlayerMorphCopy extends InheritedWidget {
     super.key,
     required this.held,
     required this.fading,
+    this.whole = false,
     required super.child,
   });
 
   final bool held;
   final double fading;
 
+  /// Over a page without places for them the cover and lines fade as well.
+  final bool whole;
+
+  /// How much of the cover and lines shows.
+  double get lines => whole
+      ? fading
+      : held
+      ? 1
+      : 0;
+
   static PlayerMorphCopy? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<PlayerMorphCopy>();
 
   @override
   bool updateShouldNotify(PlayerMorphCopy oldWidget) =>
-      held != oldWidget.held || fading != oldWidget.fading;
+      held != oldWidget.held ||
+      fading != oldWidget.fading ||
+      whole != oldWidget.whole;
 }
+
+/// Whether [route]'s page comes and goes in one piece
+/// ([PlayerMorphRole.page]).
+bool playerMovesWhole(NowPlayingRoute route) =>
+    playerMorphParts(route).any((part) => part.role == PlayerMorphRole.page);
 
 /// The mini player as a growing player starts from: its card, its cover's
 /// slot and corner, and its title line.
@@ -182,6 +263,17 @@ class PlayerMorphFrame {
     );
   }
 
+  // Several parts use the title's position in the same frame. Resolve each
+  // bend once, including the small steps of a finger turning the drag back.
+  static const _ease = MotionCubic(Curves.easeInOut);
+
+  double _step(double from, double to) => _ease.transform(
+    ((grown - from * _tuckBy) / ((to - from) * _tuckBy)).clamp(0.0, 1.0),
+  );
+
+  late final _down = _step(0, .6);
+  late final _across = _step(.3, 1);
+
   /// Where the title [part] at [place] is drawn, and how large: beside the
   /// cover as in the mini player, then under it as it grows.
   ({double left, double top, double scale}) _titleSpot(
@@ -200,6 +292,7 @@ class PlayerMorphFrame {
           ),
           fontSize: own * 0.67,
           baseline: (part._baseline ?? own) * 0.67,
+          artist: null,
         );
     final small = (mini.fontSize / own).clamp(0.2, 1.0);
     final scale = lerpDouble(small, 1, grown)!;
@@ -224,22 +317,30 @@ class PlayerMorphFrame {
     final cover = _coverBox(coverPlace);
     // From beside the cover to under it over the first part of the way:
     // down past its edge first, then across under it.
-    double step(double from, double to) => Curves.easeInOut.transform(
-      ((grown - from * _tuckBy) / ((to - from) * _tuckBy)).clamp(0.0, 1.0),
-    );
     final beside = cover.box.top + start.top + lineUp - slot.top;
     final gap = place.top - _floor(coverPlace);
     final below = cover.floor + lerpDouble(_coverLift, gap, grown)!;
     final aside = rtl
         ? cover.box.left - (slot.left - start.right)
         : cover.box.right + (start.left - slot.right);
-    final side = lerpDouble(aside, edge, step(0.3, 1))!;
+    final side = lerpDouble(aside, edge, _across)!;
     return (
       left: rtl ? side - width : side,
-      top: lerpDouble(beside, below, step(0, 0.6))!,
+      top: lerpDouble(beside, below, _down)!,
       scale: scale,
     );
   }
+
+  /// How far the artist has come from the mini player's line to its own:
+  /// early, to clear the place a title's second line fades in at.
+  late final double _artistStep = _ease.transform(
+    (grown / 0.4).clamp(0.0, 1.0),
+  );
+
+  /// How much a title's second line shows, once the artist has cleared it.
+  late final double _secondLine = from.title?.artist == null
+      ? ((open - playerMorphHandOver) / 0.14).clamp(0.0, 1.0)
+      : ((grown - 0.24) / 0.14).clamp(0.0, 1.0);
 
   /// How far below its place the band is drawn: just under the title as it
   /// is drawn, else just under the mini player's row.
@@ -314,8 +415,8 @@ class PlayerMorphPart extends SingleChildRenderObjectWidget {
 
   final PlayerMorphRole role;
 
-  /// The title's font size, as drawn: the mini player's title line is drawn
-  /// with this part's text scaled to its size.
+  /// The title's or the artist's font size, as drawn: the mini player's
+  /// lines are drawn with this part's text scaled to their size.
   final double fontSize;
 
   NowPlayingRoute? _routeOf(BuildContext context) =>
@@ -463,6 +564,10 @@ class RenderPlayerMorphPart extends RenderProxyBox {
   @visibleForTesting
   double get shown => _look?.opacity ?? 1;
 
+  /// How much of it the last frame showed below its [_Look.split].
+  @visibleForTesting
+  double get rest => _look?.rest ?? 1;
+
   /// A title's first baseline in its own coordinates, read as it paints.
   double? _baseline;
 
@@ -484,7 +589,91 @@ class RenderPlayerMorphPart extends RenderProxyBox {
     return MatrixUtils.transformRect(toPage, Offset.zero & size);
   }
 
+  /// The title part around this one, whose motion the lines inside it share.
+  RenderPlayerMorphPart? get _block {
+    for (var node = parent; node != null; node = node.parent) {
+      if (node is RenderPlayerMorphPart) {
+        return node.role == PlayerMorphRole.title ? node : null;
+      }
+    }
+    return null;
+  }
+
+  /// The first line of text under this part: its baseline in [target].
+  double? _firstBaseline(RenderObject target) {
+    RenderParagraph? line;
+    void visit(RenderObject node) {
+      if (line != null) return;
+      if (node is RenderParagraph) {
+        line = node;
+      } else {
+        node.visitChildren(visit);
+      }
+    }
+
+    visitChildren(visit);
+    final text = line;
+    if (text == null || !text.hasSize) return null;
+    final baseline = text.getDryBaseline(
+      text.constraints,
+      TextBaseline.alphabetic,
+    );
+    if (baseline == null) return null;
+    return MatrixUtils.transformPoint(
+      text.getTransformTo(target),
+      Offset(0, baseline),
+    ).dy;
+  }
+
+  /// The title's lines, in the block's motion: the second one fades in.
+  _Look? _linesLook(PlayerMorphFrame frame) {
+    final self = child;
+    if (self == null) return null;
+    final baseline = _firstBaseline(self);
+    return _Look(
+      Matrix4.identity(),
+      split: baseline == null ? null : baseline + _fontSize * 0.3,
+      rest: frame._secondLine,
+    );
+  }
+
+  /// The artist, from the mini player's line to its own under the title. It
+  /// is drawn inside the moving title block, so only the difference is here.
+  _Look? _artistLook(PlayerMorphFrame frame) {
+    final block = _block;
+    final within = block?.child;
+    final self = child;
+    final mini = frame.from.title?.artist;
+    if (block == null || within == null || self == null) return null;
+    final place = block._place(frame.shift);
+    final title = block._firstBaseline(within);
+    final own = _firstBaseline(self);
+    if (mini == null || place == null || title == null || own == null) {
+      // Nothing to come from: it fades in once the copy has gone.
+      return _Look(Matrix4.identity(), opacity: frame._secondLine);
+    }
+    final spot = frame._titleSpot(block, place).scale;
+    final top = getTransformTo(within).getTranslation().y;
+    final small = _fontSize > 0 ? mini.fontSize / _fontSize : 1.0;
+    final scale = lerpDouble(small, 1, frame.grown)! / spot;
+    final gap = lerpDouble(
+      mini.gap / spot,
+      top + own - title,
+      frame._artistStep,
+    )!;
+    final edge = _textDirection == TextDirection.rtl ? size.width : 0.0;
+    return _Look(
+      Matrix4.translationValues(
+        edge * (1 - scale),
+        title + gap - top - own * scale,
+        0,
+      )..scaleByDouble(scale, scale, 1, 1),
+    );
+  }
+
   _Look? _lookIn(PlayerMorphFrame frame) {
+    if (_role == PlayerMorphRole.titleLines) return _linesLook(frame);
+    if (_role == PlayerMorphRole.artist) return _artistLook(frame);
     final toPage = _toPage(frame.shift);
     if (toPage == null) return null;
     final origin = MatrixUtils.getAsTranslation(toPage);
@@ -501,6 +690,12 @@ class RenderPlayerMorphPart extends RenderProxyBox {
         Matrix4.translationValues(0, math.max(0, frame.window.top), 0),
         opacity: ((frame.open - 0.5) / 0.4).clamp(0.0, 1.0),
       ),
+      PlayerMorphRole.page => _Look(
+        Matrix4.translationValues(0, math.max(0, frame.window.top), 0),
+        opacity: ((frame.open - 0.06) / playerMorphHandOver).clamp(0.0, 1.0),
+      ),
+      PlayerMorphRole.titleLines ||
+      PlayerMorphRole.artist => _Look(Matrix4.identity()),
     }.lifted(frame._lift);
     // With only a translation, page and part already share the same units.
     if (origin != null) return look;
@@ -554,16 +749,10 @@ class RenderPlayerMorphPart extends RenderProxyBox {
 
   _Look _titleLook(PlayerMorphFrame frame, Rect place) {
     final spot = frame._titleSpot(this, place);
-    final own = _fontSize > 0 ? _fontSize : place.height;
-    final baseline = _baseline;
     return _Look(
       Matrix4.translationValues(spot.left - place.left, spot.top - place.top, 0)
         ..scaleByDouble(spot.scale, spot.scale, 1, 1),
       opacity: frame.handedOver ? 1 : 0,
-      // The lines under the first, where the copy's artist line was, come
-      // in after the copy has gone.
-      split: baseline == null ? null : baseline + own * 0.3,
-      rest: ((frame.open - playerMorphHandOver) / 0.14).clamp(0.0, 1.0),
     );
   }
 

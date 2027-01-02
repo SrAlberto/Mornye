@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:mornye/models/track.dart';
+import 'package:mornye/utils/album_track_metadata.dart';
 
 /// A Library album that misses songs, as its tags tell.
 class AlbumGap {
@@ -84,46 +85,40 @@ class AlbumGapFill {
   final int unmatched;
 }
 
-final _notWord = RegExp(r'[^\p{L}\p{N}\s]', unicode: true);
-final _spaces = RegExp(r'\s+');
-
-String _plain(Object? value) => '${value ?? ''}'
-    .toLowerCase()
-    .replaceAll(_notWord, ' ')
-    .replaceAll(_spaces, ' ')
-    .trim();
-
 int? _count(Object? value) => switch (value) {
   final num count => count.toInt(),
   final String text => int.tryParse(text),
   _ => null,
 };
 
+String _catalogOwner(Map<String, dynamic> result, String provider) {
+  final owner = '${result['provider_id'] ?? result['source'] ?? ''}'.trim();
+  return owner.isEmpty ? provider : owner;
+}
+
 /// The catalog albums among search [results] that may be [album], likeliest
 /// first: the same name, by the same artist where a result names one, and
 /// not known to hold another number of songs than [album] expects.
+/// A second query can share [seen] so repeats do not count against [limit].
 List<Map<String, dynamic>> catalogAlbumCandidates(
   List<Map<String, dynamic>> results,
   AlbumGap album, {
   int limit = 2,
+  bool requireArtist = false,
+  String provider = '',
+  Set<(String, String)>? seen,
 }) {
-  final name = _plain(album.name);
-  final artist = _plain(album.artist);
+  final name = metadataSearchKey(album.name);
   if (name.isEmpty) return const [];
   final sure = <Map<String, dynamic>>[];
   final maybe = <Map<String, dynamic>>[];
-  for (final result in results) {
-    // A search may answer songs and artists of that name as well.
-    final kind = '${result['item_type'] ?? ''}'.toLowerCase();
-    if (kind.isNotEmpty && kind != 'album') continue;
-    if (_plain(result['name']) != name) continue;
-    final by = _plain(result['artists'] ?? result['artist']);
-    if (artist.isNotEmpty &&
-        by.isNotEmpty &&
-        !by.contains(artist) &&
-        !artist.contains(by)) {
-      continue;
-    }
+  final candidates = catalogAlbumResults(
+    results,
+    artist: album.artist,
+    requireArtist: requireArtist,
+  );
+  for (final result in candidates) {
+    if (metadataSearchKey(result['name']) != name) continue;
     final songs = _count(result['total_tracks'] ?? result['totalTracks']);
     final expected = album.expected;
     if (songs == null || songs <= 0 || expected == null) {
@@ -132,7 +127,16 @@ List<Map<String, dynamic>> catalogAlbumCandidates(
       sure.add(result);
     }
   }
-  return [...sure, ...maybe].take(limit).toList(growable: false);
+  final tried = seen ?? <(String, String)>{};
+  return [...sure, ...maybe]
+      .where(
+        (result) => tried.add((
+          _catalogOwner(result, provider),
+          result['id'] as String,
+        )),
+      )
+      .take(limit)
+      .toList(growable: false);
 }
 
 /// The songs of a catalog album ([tracks], in album order) that [album]
@@ -182,6 +186,7 @@ List<Track>? missingAlbumSongs(AlbumGap album, List<Track> tracks) {
 Future<List<Track>?> lookUpAlbumGap(
   AlbumGap album, {
   required List<String> providers,
+  bool Function()? cancelled,
   required Future<List<Map<String, dynamic>>> Function(
     String providerId,
     String query,
@@ -193,27 +198,41 @@ Future<List<Track>?> lookUpAlbumGap(
   )
   songs,
 }) async {
-  final query = album.artist.isEmpty
-      ? album.name
-      : '${album.name} ${album.artist}';
+  final queries = [
+    if (album.artist.trim().isNotEmpty) '${album.name} ${album.artist}',
+    album.name,
+  ];
+  final seen = <(String, String)>{};
   for (final provider in providers) {
-    var found = const <Map<String, dynamic>>[];
-    try {
-      found = catalogAlbumCandidates(await search(provider, query), album);
-    } on Object {
-      continue;
-    }
-    for (final candidate in found) {
-      final owner = '${candidate['provider_id'] ?? candidate['source'] ?? ''}'
-          .trim();
+    // A plausible hit may have a partial track list or be another edition.
+    // Only stop once the tracks match. Require a credit on a title-only retry.
+    for (final (index, query) in queries.indexed) {
+      if (cancelled?.call() ?? false) return null;
+      final List<Map<String, dynamic>> found;
       try {
-        final missing = missingAlbumSongs(
+        found = catalogAlbumCandidates(
+          await search(provider, query),
           album,
-          await songs(owner.isEmpty ? provider : owner, candidate),
+          requireArtist: index > 0,
+          provider: provider,
+          seen: seen,
         );
-        if (missing != null) return missing;
       } on Object {
-        continue;
+        break;
+      }
+      for (final candidate in found) {
+        if (cancelled?.call() ?? false) return null;
+        try {
+          final tracks = await songs(
+            _catalogOwner(candidate, provider),
+            candidate,
+          );
+          if (cancelled?.call() ?? false) return null;
+          final missing = missingAlbumSongs(album, tracks);
+          if (missing != null) return missing;
+        } on Object {
+          continue;
+        }
       }
     }
   }

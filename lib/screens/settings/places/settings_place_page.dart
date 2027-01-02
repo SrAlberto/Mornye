@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -38,6 +39,7 @@ import 'package:mornye/widgets/motion/material_motion_route.dart';
 import 'package:mornye/widgets/repainting_slide_transition.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/settings_part_scope.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 import 'package:mornye/widgets/transition_tap_guard.dart';
 
 part 'settings_place_upright.dart';
@@ -60,18 +62,19 @@ class _SettingsPlacePageState extends ConsumerState<SettingsPlacePage>
   SettingsPlaceRoute get _route => widget.route;
   Animation<double> get _opening => _route.opening;
 
-  late final _barFade = _ControlFade(_opening.drive(_nameRamp));
-  late final _rowFade = _ControlFade(_opening.drive(_rowsRamp));
+  late final _barFade = ControlFade(_opening.drive(_nameRamp));
+  late final _rowFade = ControlFade(_opening.drive(_rowsRamp));
   final _rowsReady = ValueNotifier(false);
 
   /// The groups of rows an upright page has laid out, null once it has all.
   final _groups = ValueNotifier<int?>(0);
-  late final _switchFade = _ControlFade(
+  late final _switchFade = ControlFade(
     _opening.drive(const OpeningRamp(.6, 1)),
   );
 
   late SettingsPlace _place = _route.place.value;
-  late SettingsPart _part = _route.part ?? _place.parts.first;
+  late SettingsPart _part =
+      _route.part ?? _route.resume?.part ?? _place.parts.first;
   late String? _target = _route.target;
 
   /// Whether the style went to one without places, and the page with it.
@@ -83,7 +86,9 @@ class _SettingsPlacePageState extends ConsumerState<SettingsPlacePage>
   /// Counts the lists shown, so a new one starts with rows of its own.
   int _list = 0;
 
-  final _scroll = ScrollController();
+  late final _scroll = ScrollController(
+    initialScrollOffset: _route.resume?.scroll ?? 0,
+  );
   late final _pull = PlacePull(_route);
 
   /// The seconds since the rows came in.
@@ -133,8 +138,11 @@ class _SettingsPlacePageState extends ConsumerState<SettingsPlacePage>
   /// The button or field that the search grows out of.
   final _searchFrom = GlobalKey();
 
-  bool get _still =>
-      !MaterialMotionScope.allows(context, MaterialMotionTier.mid);
+  bool get _still => !MaterialMotionScope.allows(
+    context,
+    MaterialMotionTier.mid,
+    MotionArea.pages,
+  );
 
   @override
   void didChangeDependencies() {
@@ -180,6 +188,10 @@ class _SettingsPlacePageState extends ConsumerState<SettingsPlacePage>
     _scroll.addListener(_followList);
     HardwareKeyboard.instance.addHandler(_onKey);
     _route.onSearch = _search;
+    _route.currentView = () => (
+      scroll: math.max(0.0, _scroll.positions.singleOrNull?.pixels ?? 0),
+      part: _part,
+    );
     _opening.addListener(_prepareRows);
     _prepareRows();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -198,7 +210,11 @@ class _SettingsPlacePageState extends ConsumerState<SettingsPlacePage>
   // losing the controls or their state.
   void _prepareRows() {
     final open = _opening.value;
-    final paced = _route.tiles != null && _target == null;
+    // A resumed, scrolled head needs its full extent on the first frame.
+    final paced =
+        _route.tiles != null &&
+        _target == null &&
+        (_route.resume?.scroll ?? 0) == 0;
     if (paced && open < .04) return;
     _rowsReady.value = true;
     if (paced && open < .4) {
@@ -213,6 +229,7 @@ class _SettingsPlacePageState extends ConsumerState<SettingsPlacePage>
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
     _route.onSearch = null;
+    _route.currentView = null;
     _opening.removeListener(_prepareRows);
     _rowsReady.dispose();
     _groups.dispose();
@@ -692,47 +709,21 @@ class _SettingsPlacePageState extends ConsumerState<SettingsPlacePage>
 }
 
 /// Where the opening shows the options and what belongs to them.
-const _rowsRamp = OpeningRamp(.5, .95);
+const _rowsRamp = OpeningRamp(SettingsPlaceRoute.coveredAt, .95);
 
 /// The place's name under or beside its picture.
 const _nameRamp = OpeningRamp(.46, .85);
 
-/// Only the first and last visible frames change which controls can be
-/// reached. Keep the contents built while their opacity follows the page.
-class _ControlFade extends ValueNotifier<bool> {
-  _ControlFade(this.opacity) : super(opacity.value > 0) {
-    opacity.addListener(_sync);
-  }
+/// Ends [child] at the keyboard, so that a field in it scrolls into view.
+/// The page has no scaffold that would do this.
+class _AboveKeyboard extends StatelessWidget {
+  const _AboveKeyboard({required this.child});
 
-  final Animation<double> opacity;
-
-  void _sync() => value = opacity.value > 0;
+  final Widget child;
 
   @override
-  void dispose() {
-    opacity.removeListener(_sync);
-    super.dispose();
-  }
-
-  Widget fade({required Widget child}) => controls(
-    child: FadeTransition(opacity: opacity, child: child),
-  );
-
-  Widget controls({
-    required Widget child,
-    bool sliver = false,
-    bool current = true,
-  }) => ValueListenableBuilder(
-    valueListenable: this,
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
     child: child,
-    builder: (context, visible, child) {
-      final hidden = !visible || !current;
-      return ExcludeFocus(
-        excluding: hidden,
-        child: sliver
-            ? SliverTransitionTapGuard(ignoring: hidden, sliver: child)
-            : TransitionTapGuard(ignoring: hidden, child: child),
-      );
-    },
   );
 }

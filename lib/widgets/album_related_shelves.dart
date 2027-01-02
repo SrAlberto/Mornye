@@ -18,6 +18,8 @@ import 'package:mornye/screens/library_tracks_folder_screen.dart';
 import 'package:mornye/screens/local_album_screen.dart';
 import 'package:mornye/screens/mornye_library_screen.dart'
     show LibraryBrowseArtwork;
+import 'package:mornye/screens/tv/tv_collection.dart';
+import 'package:mornye/screens/tv/tv_collection_page.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_icons.dart';
@@ -40,6 +42,7 @@ import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/late_part.dart';
 import 'package:mornye/widgets/playlist_cover.dart';
 import 'package:mornye/widgets/track_card.dart' show connectedRunTitleInset;
+import 'package:mornye/widgets/tv/tv_room.dart' show tvRoom;
 import 'package:mornye/widgets/tv_navigation.dart';
 
 /// "More by" shelf under a catalog album's songs: the artist's other albums
@@ -358,29 +361,27 @@ Future<List<LocalLibraryItem>> _localTracks(LibraryBrowseEntry album) async => [
 ];
 
 /// Opens a Library album as the Library's album grid does.
-Future<void> openLibraryAlbum(
-  BuildContext context,
-  LibraryBrowseEntry album,
-) async {
-  await pushCardPage<void>(
-    context,
-    (_) => album.source == 'mixed'
-        ? LibraryMixScreen.album(album: album)
-        : album.source == 'local'
-        ? LocalAlbumScreen(
-            albumName: album.name,
-            artistName: album.artist,
-            coverPath: album.cover,
-            loadTracks: () => _localTracks(album),
-          )
-        : DownloadedAlbumScreen(
-            albumName: album.name,
-            artistName: album.artist,
-            coverUrl: album.cover,
-            sampleFile: album.samplePath,
-          ),
-  );
-}
+Future<void> openLibraryAlbum(BuildContext context, LibraryBrowseEntry album) =>
+    tvRoom(context)
+    ? openTvCollection(context, TvAlbumCollection(album)).popped
+    : pushCardPage<void>(context, (_) => libraryAlbumPage(album));
+
+/// Also used by Go to Album, which opens in the player's preferred navigator.
+Widget libraryAlbumPage(LibraryBrowseEntry album) => switch (album.source) {
+  'mixed' => LibraryMixScreen.album(album: album),
+  'local' => LocalAlbumScreen(
+    albumName: album.name,
+    artistName: album.artist,
+    coverPath: album.cover,
+    loadTracks: () => _localTracks(album),
+  ),
+  _ => DownloadedAlbumScreen(
+    albumName: album.name,
+    artistName: album.artist,
+    coverUrl: album.cover,
+    sampleFile: album.samplePath,
+  ),
+};
 
 int _decodeWidth(BuildContext context, double size) {
   final pixels = (size * MediaQuery.devicePixelRatioOf(context)).round();

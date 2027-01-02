@@ -826,7 +826,7 @@ class _PodcastShowScreenState extends ConsumerState<PodcastShowScreen>
       allSelected: allSelected,
       followed: followed,
       onClose: exitSelectionMode,
-      onToggleSelectAll: allSelected ? exitSelectionMode : () => selectAll(ids),
+      onToggleSelectAll: allSelected ? deselectAll : () => selectAll(ids),
       onDownload: _downloadSelected,
       onRemoveDownloads: (views) =>
           ignorePodcastFuture(_removeSelectedDownloads(views)),
@@ -1054,7 +1054,7 @@ class _PodcastShowScreenState extends ConsumerState<PodcastShowScreen>
           : Builder(
               builder: (header) => Text(
                 show.author.trim(),
-                textAlign: TextAlign.center,
+                textAlign: HeaderBeside.textAlignOf(header),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: isDesktopPlatform

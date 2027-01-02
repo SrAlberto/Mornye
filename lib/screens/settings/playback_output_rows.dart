@@ -86,9 +86,10 @@ extension _OutputPart on _PlaybackSettingsPageState {
       ),
       _manualGroup(
         visible: output == PlaybackOutput.usbDirect,
-        title: dac?.name ?? l10n.outputUsbDac,
+        title: dac?.directName ?? dac?.name ?? l10n.outputUsbDac,
         children: [
-          _usbHardwareVolumeItem(),
+          const _UsbSoftwareVolumeRow(),
+          _usbVolumeRow(material: true),
           _maxRateRow(),
           _bitDepthRow(),
           _usbDsdRow(),
@@ -421,7 +422,7 @@ extension _OutputPart on _PlaybackSettingsPageState {
     title: context.l10n.outputUsbTransfers,
     hint: context.l10n.outputUsbTransfersHint,
     value: _tuning.usbTransferMs,
-    labels: _milliseconds(OutputTuning.usbTransfers, 32),
+    labels: _milliseconds(OutputTuning.usbTransfers),
     onChanged: (value) => _tune(_tuning.copyWith(usbTransferMs: value)),
   );
 

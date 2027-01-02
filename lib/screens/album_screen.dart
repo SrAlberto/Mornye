@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/widgets/collection_scaffold.dart';
@@ -61,6 +62,10 @@ typedef _CachedAlbum = ({
   List<Track> tracks,
   String? name,
   String? description,
+  String? artistId,
+  String? headerVideoUrl,
+  String? headerImageUrl,
+  List<String>? audioTraits,
 });
 
 class _AlbumCache {
@@ -194,12 +199,12 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
     } else {
       _tracks = cached?.tracks;
     }
-    _artistId = widget.artistId;
+    _artistId = widget.artistId ?? cached?.artistId;
     _albumType = _tracks?.firstOrNull?.albumType;
     _albumTotalTracks = _tracks?.firstOrNull?.totalTracks;
-    _headerVideoUrl = widget.headerVideoUrl;
-    _headerImageUrl = widget.headerImageUrl;
-    _audioTraits = widget.audioTraits ?? const [];
+    _headerVideoUrl = widget.headerVideoUrl ?? cached?.headerVideoUrl;
+    _headerImageUrl = widget.headerImageUrl ?? cached?.headerImageUrl;
+    _audioTraits = widget.audioTraits ?? cached?.audioTraits ?? const [];
 
     if (_tracks == null || _tracks!.isEmpty) {
       _fetchTracks();
@@ -317,6 +322,10 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
       tracks: tracks,
       name: albumName,
       description: description,
+      artistId: artistId,
+      headerVideoUrl: normalizeOptionalString(headerVideo),
+      headerImageUrl: normalizeOptionalString(headerImage),
+      audioTraits: audioTraits,
     ));
 
     if (mounted) {
@@ -647,7 +656,7 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
     Widget missingCover(double iconSize) => ColoredBox(
       color: colorScheme.surfaceContainerHighest,
       child: Icon(
-        Icons.album,
+        context.adaptiveIcon(Icons.album),
         size: iconSize,
         color: colorScheme.onSurfaceVariant,
       ),
@@ -779,7 +788,7 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
                   coverUrl: widget.coverUrl,
                   extensionId: widget.extensionId,
                   style: style,
-                  textAlign: HeroScope.textAlignOf(header),
+                  textAlign: HeaderBeside.textAlignOf(header),
                 );
                 if (!lateArtist) return name;
                 return HeaderLateLine(
@@ -1042,6 +1051,12 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
               showAddTracksToPlaylistSheet(context, ref, selected);
             },
     );
+    final love = loveSelectionButton(
+      barContext,
+      ref,
+      _selectedTracks(tracks),
+      onDone: exitSelectionMode,
+    );
     final download = SelectionActionButton(
       id: SelectionActionId.download,
       icon: Icons.download_rounded,
@@ -1058,11 +1073,13 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
       children: barContext.isMornye && isDesktopPlatform
           ? [
               SelectionActionGrid(
-                children: [addToPlaylist, ?transfer, download],
+                children: [addToPlaylist, love, ?transfer, download],
               ),
             ]
           : [
               SizedBox(width: double.infinity, child: addToPlaylist),
+              const SizedBox(height: 8),
+              SizedBox(width: double.infinity, child: love),
               if (transfer != null) ...[
                 const SizedBox(height: 8),
                 SizedBox(width: double.infinity, child: transfer),

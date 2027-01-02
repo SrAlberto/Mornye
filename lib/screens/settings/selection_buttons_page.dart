@@ -10,6 +10,7 @@ import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/desktop_platform.dart';
@@ -18,7 +19,8 @@ import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/device_transfer_sheet.dart';
-import 'package:mornye/widgets/reorder_lift.dart' show reorderPickUpTick;
+import 'package:mornye/widgets/reorder_lift.dart'
+    show DragHandleArea, reorderPickUpTick;
 import 'package:mornye/widgets/reorderable_priority_item.dart';
 import 'package:mornye/widgets/selection_action_button.dart';
 import 'package:mornye/widgets/selection_quick_actions.dart';
@@ -37,6 +39,7 @@ IconData selectionActionIcon(SelectionActionId id) => switch (id) {
   SelectionActionId.playNext => Icons.playlist_play,
   SelectionActionId.addToQueue => Icons.queue_music,
   SelectionActionId.addToPlaylist => Icons.playlist_add,
+  SelectionActionId.love => Icons.favorite_border,
   SelectionActionId.download => Icons.download_rounded,
   SelectionActionId.saveOffline => Icons.download_for_offline_outlined,
   SelectionActionId.upload => Icons.cloud_upload_outlined,
@@ -64,6 +67,7 @@ String selectionActionName(AppLocalizations l10n, SelectionActionId id) =>
       SelectionActionId.playNext => l10n.trackPlayNext,
       SelectionActionId.addToQueue => l10n.trackAddToQueue,
       SelectionActionId.addToPlaylist => l10n.collectionAddToPlaylist,
+      SelectionActionId.love => l10n.trackOptionAddToLoved,
       SelectionActionId.download => l10n.dialogDownload,
       SelectionActionId.saveOffline => l10n.offlineSave,
       SelectionActionId.upload => l10n.networkUpload,
@@ -511,7 +515,7 @@ class _ActionRow extends StatelessWidget {
         color: settingsGroupColor(context),
         borderRadius: priorityRowRadius(context, first: first, last: last),
         clipBehavior: Clip.antiAlias,
-        child: ReorderableDelayedDragStartListener(
+        child: DragHandleArea.held(
           index: index,
           child: Padding(
             padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 4, 4),
@@ -550,12 +554,12 @@ class _ActionRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                ReorderableDragStartListener(
+                DragHandleArea(
                   index: index,
                   child: SizedBox.square(
                     dimension: 48,
                     child: Icon(
-                      Icons.drag_handle,
+                      context.adaptiveIcon(Icons.drag_handle),
                       color: colorScheme.onSurfaceVariant,
                     ),
                   ),

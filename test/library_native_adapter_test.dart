@@ -268,7 +268,12 @@ void main() {
   test(
     'full private staging publishes exact rows and filters current History through live triggers',
     () async {
+      await live.insert('history_db.history_path_keys', {
+        'item_id': 'gone',
+        'path_key': '/music/new.flac',
+      });
       final rows = [nativeLibraryTrack('new'), nativeLibraryTrack('download')];
+      final start = DateTime.now().millisecondsSinceEpoch;
       native.afterStage = () =>
           addNativeLibraryDownload(live, '/music/download.flac');
       final result = await adapter.importScanFile(
@@ -286,7 +291,13 @@ void main() {
           where: 'source_id = ?',
           whereArgs: ['source'],
         ),
-        [LibraryRowMapper.encode(rows.first, sourceId: 'source')],
+        [
+          {
+            ...LibraryRowMapper.encode(rows.first, sourceId: 'source'),
+            // The date of the scan, not of the file.
+            'sort_added': greaterThan(start - 1000),
+          },
+        ],
       );
       expect(
         (await live.query(
@@ -303,6 +314,69 @@ void main() {
       await cleaned();
     },
   );
+
+  test('a rescan keeps when a known file came in', () async {
+    final before = (await live.query(
+      'library',
+      where: 'id = ?',
+      whereArgs: ['old'],
+    )).single['sort_added'];
+    for (final full in [true, false]) {
+      final edited = {
+        ...nativeLibraryTrack('old'),
+        'fileModTime': 1790000000000,
+      };
+      if (full) {
+        await adapter.importScanFile(
+          'source',
+          await scan([edited]),
+          requestId: 'rescan',
+          isCancelled: () => false,
+        );
+      } else {
+        native.incremental = [edited];
+        await adapter.scanIncremental(
+          'source',
+          '/music',
+          '${root.path}/snapshot.tsv',
+          isSaf: false,
+          requestId: 'incremental',
+          isCancelled: () => false,
+        );
+      }
+      final row = (await live.query(
+        'library',
+        where: 'id = ?',
+        whereArgs: ['old'],
+      )).single;
+      expect(row['sort_added'], before, reason: 'full: $full');
+      expect(row['file_mod_time'], 1790000000000);
+    }
+    await cleaned();
+  });
+
+  test('a first scan dates the songs its steps stored anew', () async {
+    await live.update('library', {'sort_added': 7});
+    final start = DateTime.now().millisecondsSinceEpoch;
+    await adapter.importScanFile(
+      'source',
+      await scan([
+        nativeLibraryTrack('old', timestamp: 1000),
+        nativeLibraryTrack('new', timestamp: 2000),
+      ]),
+      firstScan: true,
+      requestId: 'first',
+      isCancelled: () => false,
+    );
+    final added = {
+      for (final row in await live.query('library'))
+        row['id']: row['sort_added'] as int,
+    };
+    expect(added['old'], greaterThan(start - 1000));
+    expect(added['new'], added['old']! + 1);
+    expect(added['other'], 7, reason: 'the songs of another folder stay');
+    await cleaned();
+  });
 
   test(
     'partial and empty scans preserve missing rows only for partial scans',

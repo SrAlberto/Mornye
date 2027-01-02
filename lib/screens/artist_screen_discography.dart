@@ -9,6 +9,19 @@ extension _ArtistScreenDiscography on _ArtistScreenState {
     ColorScheme colorScheme,
     List<ArtistAlbum> albums,
   ) => SheetFlow.run(context, (flow) async {
+    if (_hasMoreAlbums) {
+      var left = false;
+      final all = await flow.wait(
+        _loadRemainingAlbums(
+          stopped: () => left,
+        ).then((_) => _albums ?? albums),
+        title: context.l10n.discographyDownload,
+        label: context.l10n.discographyFetchingTracks,
+      );
+      left = all == null;
+      if (all == null || !context.mounted) return;
+      albums = all;
+    }
     final options = flow.step<List<ArtistAlbum>>(
       (_) => Builder(
         builder: (page) => _discographySheet(page, colorScheme, albums),
@@ -61,7 +74,10 @@ extension _ArtistScreenDiscography on _ArtistScreenState {
                 child: Row(
                   children: [
                     if (!context.isMornye) ...[
-                      Icon(Icons.download, color: colorScheme.primary),
+                      Icon(
+                        context.adaptiveIcon(Icons.download),
+                        color: colorScheme.primary,
+                      ),
                       const SizedBox(width: 12),
                     ],
                     Expanded(
@@ -511,7 +527,7 @@ class _DiscographyOptionTile extends StatelessWidget {
     if (context.isMornye && isDesktopPlatform) {
       // A computer's panel row: gray glyph, title and a gray note.
       return AppSheetOption(
-        leading: Icon(icon),
+        leading: Icon(context.adaptiveIcon(icon)),
         title: Text(title),
         subtitle: subtitle == null ? null : Text(subtitle),
         onTap: onTap,
@@ -722,7 +738,11 @@ class _FetchingProgressDialogState extends State<DiscographyFetchingDialog> {
                   strokeWidth: 4,
                   trackColor: colorScheme.surfaceContainerHighest,
                 ),
-                Icon(Icons.library_music, color: colorScheme.primary, size: 24),
+                Icon(
+                  context.adaptiveIcon(Icons.library_music),
+                  color: colorScheme.primary,
+                  size: 24,
+                ),
               ],
             ),
           ),

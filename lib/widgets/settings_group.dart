@@ -16,6 +16,7 @@ import 'package:mornye/widgets/desktop/desktop_push_button.dart'
 import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/mornye_touch_ink.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/motion/fold_away.dart';
 import 'package:mornye/widgets/settings_form.dart';
@@ -23,6 +24,7 @@ import 'package:mornye/widgets/settings_form_choice.dart';
 import 'package:mornye/widgets/settings_part_scope.dart';
 import 'package:mornye/widgets/settings_reveal_group.dart';
 import 'package:mornye/widgets/settings_title_line.dart';
+import 'package:mornye/widgets/track_card.dart' show RowChevron;
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/desktop_platform.dart';
@@ -183,7 +185,15 @@ class SettingsGroupOnSheet extends InheritedWidget {
 /// The neutral grouped fill used in Settings, including AMOLED themes.
 Color settingsGroupColor(BuildContext context) {
   final colorScheme = Theme.of(context).colorScheme;
-  if (context.isMornye) return colorScheme.surfaceContainer;
+  if (context.isMornye) {
+    // On a touch sheet's glass a group is the lighter step, never darker.
+    if (!isDesktopPlatform && SettingsGroupOnSheet.of(context)) {
+      return Theme.of(context).brightness == Brightness.dark
+          ? colorScheme.surfaceContainerHighest
+          : Colors.white;
+    }
+    return colorScheme.surfaceContainer;
+  }
   // A phone sheet is surfaceContainerLow; its groups take the text fields'
   // step above it, in the same direction under any scheme, a cover's too.
   if (materialPhoneLayout(context) && SettingsGroupOnSheet.of(context)) {
@@ -391,13 +401,23 @@ bool settingsRowHidesDivider(BuildContext context) =>
             ?.hidesDivider ??
         false);
 
+/// The line between two rows of a settings group.
+Color settingsLineColor(BuildContext context) {
+  final colors = Theme.of(context).colorScheme;
+  final outline = colors.outlineVariant;
+  if (!context.isMornye) return outline.withValues(alpha: 0.3);
+  // The lighter group of a sheet would swallow the usual line.
+  return !isDesktopPlatform && SettingsGroupOnSheet.of(context)
+      ? colors.onSurface.withValues(alpha: 0.16)
+      : outline;
+}
+
 Widget _rowWithDivider(
   BuildContext context, {
   required bool showIcon,
   required bool showDivider,
   required Widget child,
 }) {
-  late final outline = Theme.of(context).colorScheme.outlineVariant;
   return Column(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -410,10 +430,36 @@ Widget _rowWithDivider(
                     max(0, (SettingsLeadSlot._of(context) ?? 24) - 24)
               : context.tokens.rowPaddingH,
           endIndent: context.tokens.rowPaddingH,
-          color: context.isMornye ? outline : outline.withValues(alpha: 0.3),
+          color: settingsLineColor(context),
         ),
     ],
   );
+}
+
+/// A hand-built row of a [SettingsGroup] with the line its standard rows end
+/// in. Only a Mornye touch group needs it: elsewhere the group parts its rows.
+class SettingsCustomRow extends StatelessWidget {
+  const SettingsCustomRow({
+    super.key,
+    required this.child,
+    this.showDivider = true,
+  });
+
+  final Widget child;
+  final bool showDivider;
+
+  @override
+  Widget build(BuildContext context) =>
+      !context.isMornye ||
+          MornyeSettingsForm.of(context) ||
+          MornyeSettingsTheme.desktopList(context)
+      ? child
+      : _rowWithDivider(
+          context,
+          showIcon: false,
+          showDivider: showDivider,
+          child: child,
+        );
 }
 
 Widget _pressableSettingsRow(
@@ -657,6 +703,7 @@ class _PressableRowBox extends StatelessWidget {
 /// The group's divider and ink shape for a row at its edge.
 class _GroupRowScope extends InheritedWidget {
   const _GroupRowScope({
+    super.key,
     this.hidesDivider = false,
     this.inkRadius,
     required super.child,
@@ -672,7 +719,8 @@ class _GroupRowScope extends InheritedWidget {
 }
 
 class SettingsGroup extends StatelessWidget {
-  static const _mornyeCorner = Radius.circular(28);
+  /// The corner of a Mornye group.
+  static const mornyeCorner = Radius.circular(28);
 
   final List<Widget> children;
   final EdgeInsetsGeometry? margin;
@@ -714,7 +762,7 @@ class SettingsGroup extends StatelessWidget {
     final decoration = BoxDecoration(
       color: cardColor,
       borderRadius: context.isMornye
-          ? const BorderRadius.all(_mornyeCorner)
+          ? const BorderRadius.all(mornyeCorner)
           : BorderRadius.circular(context.tokens.radiusCard),
       border: context.isMornye
           ? null
@@ -875,11 +923,33 @@ class SettingsGroup extends StatelessWidget {
           child: _boxSurface(
             context,
             cardColor,
-            content(inkOnly ? _roundedInk() : children),
+            content(inkOnly ? _roundedInk() : _withoutLastLine(context)),
           ),
         ),
       ),
     );
+  }
+
+  static bool _isRow(Widget row) => switch (row) {
+    SettingsItem() || SettingsSwitchItem() => true,
+    KeyedSubtree(:final child) => _isRow(child),
+    _ => false,
+  };
+
+  /// [children] with no line under a standard row that ends a Mornye group.
+  List<Widget> _withoutLastLine(BuildContext context) {
+    if (!context.isMornye) return children;
+    final last = children.length - 1;
+    return [
+      for (final (index, row) in children.indexed)
+        // Every row takes the scope, so it keeps its state as the last changes.
+        _GroupRowScope(
+          // Not the key itself: a global one may stand only once.
+          key: row.key == null ? null : ValueKey(row.key),
+          hidesDivider: index == last && _isRow(row),
+          child: row,
+        ),
+    ];
   }
 
   static bool _isPlain(SettingsItem row) =>
@@ -891,9 +961,10 @@ class SettingsGroup extends StatelessWidget {
       for (final (index, row) in children.indexed)
         if (index == 0 || index == last)
           _GroupRowScope(
+            hidesDivider: index == last,
             inkRadius: BorderRadius.vertical(
-              top: index == 0 ? _mornyeCorner : Radius.zero,
-              bottom: index == last ? _mornyeCorner : Radius.zero,
+              top: index == 0 ? mornyeCorner : Radius.zero,
+              bottom: index == last ? mornyeCorner : Radius.zero,
             ),
             child: row,
           )
@@ -1299,11 +1370,14 @@ class SettingsItem extends StatelessWidget {
         : context.tokens.rowChevronSize;
     Widget? end = _trailing;
     if (end == null && onTap != null && showChevron) {
-      end = AppIcon(
-        context.isMornye ? CupertinoIcons.forward : Icons.chevron_right,
-        size: chevronSize,
-        color: colorScheme.onSurfaceVariant,
-      );
+      // A Mornye phone's lists share one small, faint arrow.
+      end = context.isMornye && !isDesktopPlatform
+          ? const RowChevron()
+          : AppIcon(
+              context.isMornye ? CupertinoIcons.forward : Icons.chevron_right,
+              size: chevronSize,
+              color: colorScheme.onSurfaceVariant,
+            );
     }
     // While busy a spinner holds the place of the arrow or the trailing
     // control, which keeps its size unseen.
@@ -1345,10 +1419,16 @@ class SettingsItem extends StatelessWidget {
         borderRadius: context
             .dependOnInheritedWidgetOfExactType<_GroupRowScope>()
             ?.inkRadius,
-        splashColor: colorScheme.primary.withValues(alpha: 0.12),
-        highlightColor: context.isMornye
-            ? MornyeTheme.controlFill(context)
-            : Colors.transparent,
+        splashColor: rowSplash(
+          context,
+          colorScheme.primary.withValues(alpha: 0.12),
+        ),
+        highlightColor: rowHighlight(
+          context,
+          context.isMornye
+              ? MornyeTheme.controlFill(context)
+              : Colors.transparent,
+        ),
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: context.tokens.rowPaddingH,
@@ -1461,12 +1541,21 @@ class SettingsSwitchItem extends StatelessWidget {
               ? () => lead(title)
               : isDisabled
               ? null
-              : () => onChanged!(!value),
+              : () {
+                  mornyeSwitchTick(context);
+                  onChanged!(!value);
+                },
           onHighlightChanged: onPress,
-          splashColor: colorScheme.primary.withValues(alpha: 0.12),
-          highlightColor: context.isMornye
-              ? MornyeTheme.controlFill(context)
-              : Colors.transparent,
+          splashColor: rowSplash(
+            context,
+            colorScheme.primary.withValues(alpha: 0.12),
+          ),
+          highlightColor: rowHighlight(
+            context,
+            context.isMornye
+                ? MornyeTheme.controlFill(context)
+                : Colors.transparent,
+          ),
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: context.tokens.rowPaddingH,
@@ -2249,13 +2338,13 @@ class SettingsSegmentedRow extends StatelessWidget {
                 SettingsSegmentOption(value: key, label: value),
             ],
           );
-    // A computer sets the choice at the row's end, beside its title.
-    final beside = MornyeSettingsTheme.desktopList(context);
+    // A computer sets the choice at the row's end, beside its title, unless
+    // the window is narrow.
     final control = IgnorePointer(
       ignoring: !enabled,
       child: ExcludeSemantics(excluding: !enabled, child: choice),
     );
-    final content = Opacity(
+    Widget row(bool beside) => Opacity(
       opacity: enabled ? 1 : 0.5,
       child: Padding(
         padding: EdgeInsets.symmetric(
@@ -2299,6 +2388,11 @@ class SettingsSegmentedRow extends StatelessWidget {
         ),
       ),
     );
+    final content = MornyeSettingsTheme.desktopList(context)
+        ? LayoutBuilder(
+            builder: (context, constraints) => row(constraints.maxWidth >= 560),
+          )
+        : row(false);
     return SettingsSearchTarget(
       label: title,
       child: _rowWithDivider(
@@ -2427,7 +2521,11 @@ class SettingsInfoCard extends StatelessWidget {
 
   /// The note with no card: a small glyph in the tone's color before the
   /// title and message.
-  Widget _plainNote(BuildContext context, {Color? messageColor}) {
+  Widget _plainNote(
+    BuildContext context, {
+    Color? messageColor,
+    TextStyle? messageStyle,
+  }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final icon = this.icon;
@@ -2444,7 +2542,9 @@ class SettingsInfoCard extends StatelessWidget {
               size: 14,
               color: switch (tone) {
                 SettingsInfoTone.neutral => colorScheme.onSurfaceVariant,
-                SettingsInfoTone.warning => colorScheme.tertiary,
+                SettingsInfoTone.warning when isDesktopPlatform =>
+                  colorScheme.tertiary,
+                SettingsInfoTone.warning => MornyeTheme.warningColor(context),
                 SettingsInfoTone.error => colorScheme.error,
               },
             ),
@@ -2465,7 +2565,7 @@ class SettingsInfoCard extends StatelessWidget {
                 ),
               Text(
                 message,
-                style: theme.textTheme.bodyMedium?.copyWith(
+                style: (messageStyle ?? theme.textTheme.bodyMedium)?.copyWith(
                   color: messageColor,
                 ),
               ),
@@ -2480,6 +2580,52 @@ class SettingsInfoCard extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  /// A Mornye touch page: a note is plain text on the row text's edge, as an
+  /// iOS group's footer; a warning or an error is a group of its own, with
+  /// only its glyph in color.
+  Widget _touchNote(BuildContext context) {
+    final tokens = context.tokens;
+    final note = _plainNote(
+      context,
+      messageColor: Theme.of(context).colorScheme.onSurfaceVariant,
+      messageStyle: Theme.of(context).textTheme.bodySmall,
+    );
+    final outer = (margin ?? EdgeInsets.symmetric(vertical: tokens.gapXs))
+        .resolve(Directionality.of(context));
+    final vertical = EdgeInsets.only(top: outer.top, bottom: outer.bottom);
+    // A margin without sides comes from a page that insets the note itself.
+    final placed = margin != null && outer.horizontal == 0;
+    if (tone != SettingsInfoTone.neutral) {
+      return Padding(
+        padding: vertical,
+        child: SettingsGroup(
+          margin: placed ? EdgeInsets.zero : null,
+          children: [
+            Padding(padding: EdgeInsets.all(tokens.gapLg), child: note),
+          ],
+        ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) => Padding(
+        padding:
+            vertical +
+            EdgeInsets.symmetric(
+              horizontal:
+                  (placed
+                      ? 0
+                      : settingsHorizontalInset(
+                          context,
+                          constraints.maxWidth,
+                        )) +
+                  tokens.rowPaddingH,
+              vertical: tokens.gapSm,
+            ),
+        child: note,
+      ),
     );
   }
 
@@ -2498,6 +2644,7 @@ class SettingsInfoCard extends StatelessWidget {
         ),
       );
     }
+    if (context.isMornye && !isDesktopPlatform) return _touchNote(context);
     final tokens = context.tokens;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;

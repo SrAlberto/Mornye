@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/rendering.dart'
     show
@@ -20,6 +21,8 @@ import 'package:mornye/widgets/desktop/desktop_window.dart'
     show desktopOwnTitleBarFor, desktopTitleBarHeightFor, desktopWindowActive;
 import 'package:mornye/widgets/header_toolbar_actions.dart';
 import 'package:mornye/widgets/mornye_page_sheet.dart';
+import 'package:mornye/widgets/mornye_pick_motion.dart';
+import 'package:mornye/widgets/mornye_tablet_scope.dart';
 import 'package:mornye/widgets/motion/mark_title_latch.dart';
 import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/settings_group.dart'
@@ -57,9 +60,11 @@ class AppSliverHeader extends StatelessWidget {
     this.arrival = kAlwaysCompleteAnimation,
     this.opacity = kAlwaysCompleteAnimation,
     this.ground = kAlwaysCompleteAnimation,
+    this.headBelow = false,
   }) : leading = null,
        onBack = null,
        desktopBand = false,
+       desktopCenter = null,
        _showLeading = false;
 
   /// A pushed page: shows [leading] (a back button by default) and slides the
@@ -71,15 +76,17 @@ class AppSliverHeader extends StatelessWidget {
     this.leading,
     this.onBack,
     this.alignToContent = true,
+    this.titleTrailing,
+    this.titleTrailingWidth,
     this.desktopBand = false,
+    this.desktopCenter,
     this.headingEnd,
     this.headingEndFills = false,
     this.headingNote,
     this.opacity = kAlwaysCompleteAnimation,
     this.ground = kAlwaysCompleteAnimation,
   }) : contentInset = null,
-       titleTrailing = null,
-       titleTrailingWidth = null,
+       headBelow = false,
        desktopToolbar = null,
        markTitle = null,
        arrival = kAlwaysCompleteAnimation,
@@ -109,6 +116,10 @@ class AppSliverHeader extends StatelessWidget {
   /// under it, as the reference app's album grid does. Other pages keep the
   /// page color.
   final bool desktopBand;
+
+  /// Mornye desktop: a control in the middle of the page's toolbar, such as
+  /// the switch between its periods.
+  final Widget? desktopCenter;
 
   /// Lines the expanded title up with content centered by [wideListInset] on
   /// tablets. Full-bleed pages (carousels, grids) keep it at the screen edge.
@@ -151,6 +162,10 @@ class AppSliverHeader extends StatelessWidget {
   /// How solid the page's color is behind a refreshed Material page's large
   /// title. Content that moves up over that room would be cut along its edge.
   final Animation<double> ground;
+
+  /// Whether a head pinned right under this one frosts the collapsed bar
+  /// together with itself.
+  final bool headBelow;
 
   final bool _showLeading;
 
@@ -285,6 +300,7 @@ class AppSliverHeader extends StatelessWidget {
         actions.isEmpty ||
         actions.any(
           (action) =>
+              action is HeaderPassingAction ||
               action is HeaderToolbarGroup ||
               action is HeaderToolbarActions ||
               action is HeaderCircleButton ||
@@ -310,7 +326,7 @@ class AppSliverHeader extends StatelessWidget {
     if (_showLeading && MornyePageSheetScope.maybeOf(context) != null) {
       return MornyePageSheetHeader(
         title: title,
-        actions: actions,
+        actions: _barActions(actions),
         alignToContent: alignToContent,
       );
     }
@@ -401,6 +417,7 @@ class AppSliverHeader extends StatelessWidget {
         title: title,
         actions: actions,
         band: desktopBand,
+        center: desktopCenter,
         leading: showLeading
             ? leading ??
                   MornyeToolbarDisc(
@@ -449,6 +466,14 @@ class AppSliverHeader extends StatelessWidget {
         !isDesktopPlatform &&
         !_showLeading &&
         (actions?.isEmpty ?? true);
+    // A page a tablet's sidebar opened has no back button, which leaves its
+    // title the toolbar's row, as high as a tab root's.
+    final inRow =
+        context.isMornye &&
+        !isDesktopPlatform &&
+        _showLeading &&
+        leading == null &&
+        SidebarRootPage.of(context);
     late final lineHeight = _titleLineHeight(context, title, wideTitleStyle);
     // A Material computer's pane is shorter than its window: its roots keep
     // the large title as its pushed pages do, at any Interface size.
@@ -456,7 +481,7 @@ class AppSliverHeader extends StatelessWidget {
         isShortWindow(screenSize) && (context.isMornye || !isDesktopPlatform);
     final expandedHeight = shortWindow
         ? kToolbarHeight
-        : titleLed
+        : titleLed || inRow
         ? math.max(kToolbarHeight, _tabRootTopGap + lineHeight + tokens.gapLg)
         : showLeading
         ? math.max(shortened, AppTokens.standard.headerExpandedHeight)
@@ -500,7 +525,8 @@ class AppSliverHeader extends StatelessWidget {
         contentOffset;
     final trailingInset = edgeInset + contentOffset;
     final titleEnd = titleTrailing == null
-        ? tokens.gapLg
+        ? tokens.gapLg +
+              (inRow ? (actions?.length ?? 0) * _barButton + tokens.gapLg : 0)
         : trailingInset +
               (titleTrailingWidth ?? _titleTrailingExtent) +
               tokens.gapSm;
@@ -522,49 +548,62 @@ class AppSliverHeader extends StatelessWidget {
       // A phone's page shows through the status bar's band, faded so the
       // status icons stay legible, as it scrolls under iOS's status bar.
       final seeThrough = titleLed && band > 0;
-      final heading = ClipRect(
-        clipper: _BelowBand(band + toolbarExtent),
-        child: Stack(
-          children: [
-            PositionedDirectional(
-              start: contentMargin,
-              end: titleEnd,
-              bottom: tokens.gapLg,
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Semantics(
-                  header: true,
-                  namesRoute: switch (Theme.of(context).platform) {
-                    TargetPlatform.iOS || TargetPlatform.macOS => false,
-                    _ => true,
-                  },
-                  // A phone's title shrinks before it ellipsizes, as a larger
-                  // Interface size leaves it less room beside its controls.
-                  child: LayoutBuilder(
-                    builder: (context, constraints) => Text(
-                      title,
-                      style: Theme.of(context).textTheme.titleLarge!.merge(
-                        titleLed
-                            ? _fitTitle(
-                                context,
-                                title,
-                                wideTitleStyle,
-                                room: constraints.maxWidth,
-                                floor: tokens.headerCollapsedTitleSize,
-                                lineHeight: lineHeight,
-                              )
-                            : wideTitleStyle,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+      // The large title reaches the bar before the page under it does. Clear
+      // at rest also where the title starts within the bar.
+      Widget frost(double extent) => TopBarFrost(
+        lead: math.min(
+          tokens.gapLg + lineHeight,
+          math.max(0, maxHeight - extent),
+        ),
+      );
+      Widget fadesUnder(double row, Widget child) => _FadesUnderRow(
+        row: row,
+        line: lineHeight,
+        below: tokens.gapLg,
+        child: child,
+      );
+      Widget clipped(Widget child) =>
+          ClipRect(clipper: _BelowBand(band + toolbarExtent), child: child);
+      final heading = Stack(
+        children: [
+          PositionedDirectional(
+            start: contentMargin,
+            end: titleEnd,
+            bottom: tokens.gapLg,
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Semantics(
+                header: true,
+                namesRoute: switch (Theme.of(context).platform) {
+                  TargetPlatform.iOS || TargetPlatform.macOS => false,
+                  _ => true,
+                },
+                // A phone's title shrinks before it ellipsizes, as a larger
+                // Interface size leaves it less room beside its controls.
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleLarge!.merge(
+                      titleLed
+                          ? _fitTitle(
+                              context,
+                              title,
+                              wideTitleStyle,
+                              room: constraints.maxWidth,
+                              floor: tokens.headerCollapsedTitleSize,
+                              lineHeight: lineHeight,
+                            )
+                          : wideTitleStyle,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ),
             ),
-            if (titleTrailing != null) trailingButton(1),
-          ],
-        ),
+          ),
+          if (titleTrailing != null) trailingButton(1),
+        ],
       );
       if (toolbar == null && frostedRow > 0) {
         return SliverAppBar(
@@ -580,87 +619,84 @@ class AppSliverHeader extends StatelessWidget {
           flexibleSpace: Stack(
             clipBehavior: Clip.none,
             children: [
-              Positioned.fill(
-                child: _FadesUnderRow(
-                  row: frostedRow,
-                  line: lineHeight,
-                  below: tokens.gapLg,
-                  child: heading,
-                ),
-              ),
+              Positioned.fill(child: fadesUnder(frostedRow, heading)),
               Positioned(
                 top: 0,
                 left: 0,
                 right: 0,
                 height: frostedRow,
-                // Clear at rest also where the title starts within the row.
-                child: TopBarFrost(
-                  lead: math.min(
-                    tokens.gapLg + lineHeight,
-                    math.max(0, maxHeight - frostedRow),
-                  ),
-                ),
+                child: frost(frostedRow),
               ),
             ],
           ),
         );
       }
+      final clear = seeThrough || toolbar != null;
+      final extent = band + toolbarExtent;
       return SliverAppBar(
         expandedHeight: maxHeight,
         toolbarHeight: 0,
         collapsedHeight: toolbarExtent,
         pinned: true,
-        backgroundColor: seeThrough ? Colors.transparent : colorScheme.surface,
+        backgroundColor: clear ? Colors.transparent : colorScheme.surface,
         surfaceTintColor: Colors.transparent,
-        elevation: seeThrough ? 0 : null,
-        scrolledUnderElevation: seeThrough ? 0 : null,
+        elevation: clear ? 0 : null,
+        scrolledUnderElevation: clear ? 0 : null,
         // A clear bar would read as dark: the icons follow the page instead.
-        systemOverlayStyle: seeThrough
-            ? statusIconsOver(colorScheme.surface)
-            : null,
+        systemOverlayStyle: clear ? statusIconsOver(colorScheme.surface) : null,
         automaticallyImplyLeading: false,
-        flexibleSpace: toolbar != null
-            ? Stack(
-                children: [
-                  Positioned.fill(child: heading),
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: toolbarExtent,
-                    child: toolbar,
-                  ),
-                ],
-              )
-            : !seeThrough
-            ? heading
-            : Stack(
-                children: [
-                  Positioned.fill(child: heading),
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: band,
-                    child: IgnorePointer(
-                      key: statusBarFadeKey,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            stops: const [0, 0.5, 1],
-                            colors: [
-                              colorScheme.surface.withValues(alpha: 0.92),
-                              colorScheme.surface.withValues(alpha: 0.7),
-                              colorScheme.surface.withValues(alpha: 0),
-                            ],
-                          ),
-                        ),
+        flexibleSpace: !clear
+            ? clipped(heading)
+            : BarBlurBuilder(
+                builder: (context, blur) => Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned.fill(
+                      // Without blur the title ends at the bar's edge.
+                      child: blur
+                          ? fadesUnder(extent, heading)
+                          : clipped(heading),
+                    ),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: extent,
+                      child: IgnorePointer(
+                        key: toolbar == null ? statusBarFadeKey : null,
+                        child: blur || toolbar != null
+                            ? frost(extent)
+                            : DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    stops: const [0, 0.5, 1],
+                                    colors: [
+                                      for (final alpha in const <double>[
+                                        0.92,
+                                        0.7,
+                                        0,
+                                      ])
+                                        colorScheme.surface.withValues(
+                                          alpha: alpha,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                       ),
                     ),
-                  ),
-                ],
+                    if (toolbar != null)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: toolbarExtent,
+                        child: toolbar,
+                      ),
+                  ],
+                ),
               ),
       );
     }
@@ -676,7 +712,7 @@ class AppSliverHeader extends StatelessWidget {
             onPressed: onBack ?? () => Navigator.pop(context),
             leavesPage: onBack == null,
           )
-        : _BackTarget(
+        : BarDiscTarget(
             enabled: barGlass && ownLeading == null,
             inset: tokens.gapLg,
             child: Padding(
@@ -719,14 +755,24 @@ class AppSliverHeader extends StatelessWidget {
         leading: leadingButton == null ? null : _fading(leadingButton),
       );
     }
+    // As in iOS, the large title leaves with the page and a small one comes
+    // in at the middle of the bar, unless a tablet's tabs lie there.
+    final centersSmallTitle =
+        barGlass && !MornyeTabletScope.underTabsOf(context);
+    // The page passes under the bar, which frosts it, in either style.
+    final frosted = pagesPassUnderBars;
     final header = SliverAppBar(
       expandedHeight: maxHeight,
       collapsedHeight: kToolbarHeight,
       floating: false,
       pinned: true,
-      backgroundColor: refreshed ? Colors.transparent : colorScheme.surface,
+      backgroundColor: frosted ? Colors.transparent : colorScheme.surface,
       surfaceTintColor: Colors.transparent,
-      scrolledUnderElevation: refreshed ? 0 : null,
+      scrolledUnderElevation: frosted ? 0 : null,
+      // A clear Mornye bar would read as dark, as its theme names no icons.
+      systemOverlayStyle: frosted && context.isMornye
+          ? statusIconsOver(colorScheme.surface)
+          : null,
       automaticallyImplyLeading: false,
       leadingWidth: !showLeading
           ? null
@@ -735,13 +781,21 @@ class AppSliverHeader extends StatelessWidget {
           : kToolbarHeight + edgeInset,
       leading: leadingButton == null ? null : _fading(leadingButton),
       actionsPadding: EdgeInsetsDirectional.only(
-        end: barGlass ? tokens.gapLg : edgeInset,
+        // Without a way back at its start, a tablet's bar ends with the
+        // content of its page.
+        end: !showLeading && MornyeTabletScope.maybeOf(context) != null
+            ? mornyePageMargin() + contentOffset
+            : barGlass
+            ? tokens.gapLg
+            : edgeInset,
       ),
       actions: barGlass
           ? _barActions(actions)
           : refreshed
           ? barActions(context, actions)?.map(_fading).toList()
           : actions,
+      centerTitle: centersSmallTitle ? true : null,
+      title: centersSmallTitle ? _SmallBarTitle(title) : null,
       flexibleSpace: LayoutBuilder(
         builder: (context, constraints) {
           // SliverAppBar adds the platform's actual top safe-area inset to its
@@ -759,7 +813,7 @@ class AppSliverHeader extends StatelessWidget {
           final expandRatio = extentDelta > 0
               ? ((currentExtent - minExtent) / extentDelta).clamp(0.0, 1.0)
               : 0.0;
-          final leftPadding = showLeading
+          final leftPadding = showLeading && !centersSmallTitle
               ? (_leadingClearance + edgeInset) -
                     (((_leadingClearance + edgeInset) - contentMargin) *
                         expandRatio)
@@ -816,7 +870,13 @@ class AppSliverHeader extends StatelessWidget {
           // the expanded title during intermediate collapse frames so scrolling
           // does not rebuild the GPU glyph atlas at a new font size each frame.
           final Widget titleWidget;
-          if (expandRatio <= 0.001) {
+          if (centersSmallTitle) {
+            titleWidget = Opacity(
+              opacity: _SmallBarTitle.largeOpacity(expandRatio),
+              alwaysIncludeSemantics: expandRatio > 0.001,
+              child: titleText(expandedTitleStyle),
+            );
+          } else if (expandRatio <= 0.001) {
             titleWidget = titleText(collapsedTitleStyle);
           } else if (expandRatio >= 0.999) {
             titleWidget = titleText(expandedTitleStyle);
@@ -863,11 +923,21 @@ class AppSliverHeader extends StatelessWidget {
             expandedTitleScale: 1.0,
             titlePadding: EdgeInsetsDirectional.only(
               start: leftPadding,
-              // A long greeting ellipsizes before it reaches the avatar.
-              end: titleEnd,
+              // A long greeting ellipsizes before it reaches the avatar, and
+              // a collapsed title before a tablet's tabs.
+              end: !_showLeading || expandRatio >= 1
+                  ? titleEnd
+                  : lerpDouble(
+                      MornyeTabletScope.titleEnd(context, titleEnd),
+                      titleEnd,
+                      expandRatio,
+                    )!,
               bottom: tokens.gapLg,
             ),
-            title: Semantics(header: true, child: titleWidget),
+            title: MornyePickFade(
+              amount: 1 - expandRatio,
+              child: Semantics(header: true, child: titleWidget),
+            ),
           );
           final bar = titleTrailing == null
               ? flexibleBar
@@ -878,10 +948,11 @@ class AppSliverHeader extends StatelessWidget {
                     trailingButton(fontSize / expandedTitleSize),
                   ],
                 );
-          if (refreshed) {
+          if (frosted) {
             return FrostedBarSpace(
               behind: true,
               page: opacity,
+              yields: headBelow,
               child: _fading(bar),
             );
           }
@@ -1079,6 +1150,7 @@ class AppSliverHeader extends StatelessWidget {
     final flexibleSpace = FrostedBarSpace(
       lead: tokens.gapLg + lineHeight,
       page: opacity,
+      yields: headBelow,
       child: _fading(
         Stack(
           children: [
@@ -1226,12 +1298,18 @@ class _FadesUnderRow extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Opacity(
-    opacity: opacityOf(context, row: row, line: line, below: below),
-    // Still the page's heading for a screen reader.
-    alwaysIncludeSemantics: true,
-    child: child,
-  );
+  Widget build(BuildContext context) {
+    final opacity = opacityOf(context, row: row, line: line, below: below);
+    return IgnorePointer(
+      ignoring: opacity == 0,
+      child: Opacity(
+        opacity: opacity,
+        // Still the page's heading for a screen reader.
+        alwaysIncludeSemantics: true,
+        child: child,
+      ),
+    );
+  }
 }
 
 /// The bar's [MarkTitle]. Without the mark nothing is painted at rest, so the
@@ -1294,13 +1372,19 @@ class _WordWhileLatchingState extends State<_WordWhileLatching> {
 /// Marks a page that a sidebar link opened in place of its section's root:
 /// its header has nothing to go back to.
 class SidebarRootPage extends InheritedWidget {
-  const SidebarRootPage({super.key, required super.child});
+  const SidebarRootPage({super.key, this.active = true, required super.child});
+
+  /// False while a tablet shows its tabs instead of the sidebar, where the
+  /// page needs its way back.
+  final bool active;
 
   static bool of(BuildContext context) =>
-      context.getInheritedWidgetOfExactType<SidebarRootPage>() != null;
+      context.dependOnInheritedWidgetOfExactType<SidebarRootPage>()?.active ??
+      false;
 
   @override
-  bool updateShouldNotify(SidebarRootPage oldWidget) => false;
+  bool updateShouldNotify(SidebarRootPage oldWidget) =>
+      active != oldWidget.active;
 }
 
 /// The Mornye desktop page toolbar, as in the reference app: a pinned 52pt
@@ -1312,6 +1396,7 @@ class _MornyeDesktopToolbar extends StatelessWidget {
     required this.actions,
     required this.leading,
     required this.band,
+    this.center,
   });
 
   static const double height = 52;
@@ -1323,6 +1408,7 @@ class _MornyeDesktopToolbar extends StatelessWidget {
   final List<Widget>? actions;
   final Widget? leading;
   final bool band;
+  final Widget? center;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
@@ -1350,15 +1436,12 @@ class _MornyeDesktopToolbar extends StatelessWidget {
     return SliverAppBar(
       pinned: true,
       toolbarHeight: height,
-      backgroundColor: band
-          ? Color.alphaBlend(
-              colorScheme.onSurface.withValues(alpha: 0.035),
-              colorScheme.surface,
-            )
-          : colorScheme.surface,
+      // The page passes under the bar, which frosts it.
+      backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       elevation: 0,
+      systemOverlayStyle: statusIconsOver(colorScheme.surface),
       automaticallyImplyLeading: false,
       shape: band
           ? Border(
@@ -1375,6 +1458,24 @@ class _MornyeDesktopToolbar extends StatelessWidget {
               padding: const EdgeInsetsDirectional.only(start: 8, end: 4),
               child: Center(child: leading),
             ),
+      flexibleSpace: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            // Its edge stays, as on a Mac: rows as dense as a table's would
+            // run into the title under a soft one.
+            child: TopBarFrost(
+              band: band
+                  ? Color.alphaBlend(
+                      colorScheme.onSurface.withValues(alpha: 0.035),
+                      colorScheme.surface,
+                    )
+                  : colorScheme.surface,
+            ),
+          ),
+          if (center != null) Positioned.fill(child: Center(child: center)),
+        ],
+      ),
       centerTitle: false,
       titleSpacing: leading == null ? 17 : 8,
       title: Semantics(
@@ -1440,10 +1541,60 @@ class _BarGlass extends StatelessWidget {
   );
 }
 
-/// The leading slot of a bar with Mornye's 44 pt glass back: its tap target
-/// and semantic box grow to 48 dp around the disc, which stays as drawn.
-class _BackTarget extends SingleChildRenderObjectWidget {
-  const _BackTarget({
+/// The small title in the middle of a Mornye phone's bar. It comes in once
+/// the large title under it has faded on its way behind the bar.
+class _SmallBarTitle extends StatelessWidget {
+  const _SmallBarTitle(this.title);
+
+  final String title;
+
+  /// How visible the large title is while [ratio] of its room is still open.
+  static double largeOpacity(double ratio) =>
+      const Interval(0.45, 0.85).transform(ratio);
+
+  static double _smallOpacity(double ratio) =>
+      1 - const Interval(0, 0.3).transform(ratio);
+
+  @override
+  Widget build(BuildContext context) {
+    final space = context
+        .dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
+    final room = space == null ? 0.0 : space.maxExtent - space.minExtent;
+    final ratio = room > 0
+        ? ((space!.currentExtent - space.minExtent) / room).clamp(0.0, 1.0)
+        : 0.0;
+    final opacity = _smallOpacity(ratio);
+    if (opacity == 0) return const SizedBox.shrink();
+    return ExcludeSemantics(
+      // The large title speaks until it is gone.
+      excluding: ratio > 0.001,
+      child: Semantics(
+        header: true,
+        child: Opacity(
+          opacity: opacity,
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: Theme.of(context).textTheme.titleLarge?.fontFamily,
+              fontSize: context.tokens.headerCollapsedTitleSize,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.4,
+              color: Theme.of(context).colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A slot with one of Mornye's 44 pt glass discs, such as a bar's back: its
+/// tap target and semantic box grow to 48 dp around the disc as drawn.
+class BarDiscTarget extends SingleChildRenderObjectWidget {
+  const BarDiscTarget({
+    super.key,
     required this.enabled,
     required this.inset,
     required super.child,
@@ -1455,20 +1606,20 @@ class _BackTarget extends SingleChildRenderObjectWidget {
   final double inset;
 
   @override
-  _RenderBackTarget createRenderObject(BuildContext context) =>
-      _RenderBackTarget(enabled, inset, Directionality.of(context));
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderBarDiscTarget(enabled, inset, Directionality.of(context));
 
   @override
-  void updateRenderObject(BuildContext context, _RenderBackTarget target) {
-    target
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderBarDiscTarget)
       ..enabled = enabled
       ..inset = inset
       ..textDirection = Directionality.of(context);
   }
 }
 
-class _RenderBackTarget extends RenderProxyBox {
-  _RenderBackTarget(this._enabled, this._inset, this._textDirection);
+class _RenderBarDiscTarget extends RenderProxyBox {
+  _RenderBarDiscTarget(this._enabled, this._inset, this._textDirection);
 
   bool _enabled;
   set enabled(bool value) {

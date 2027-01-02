@@ -56,6 +56,7 @@ import 'package:mornye/providers/player_motion_artwork_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/song_leftovers_provider.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/player_lyrics_persistence.dart';
 import 'package:mornye/services/playback_metadata.dart'
     show readPlaybackFileMetadataWithRetry;
 import 'package:mornye/services/downloaded_embedded_cover_resolver.dart';
@@ -93,6 +94,7 @@ import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/widgets/album_detail_header.dart'
     show
         AlbumDetailHeader,
+        HeaderBeside,
         HeaderMetaRow,
         HeaderMetaItem,
         HeaderCircleButton,
@@ -148,7 +150,7 @@ import 'package:mornye/controllers/collapsing_header_scroll_mixin.dart';
 import 'package:mornye/screens/track_metadata_edit_sheet.dart';
 import 'package:mornye/controllers/song_sound_check.dart';
 import 'package:mornye/models/download_item.dart';
-import 'package:mornye/providers/song_lyrics_offset_provider.dart';
+import 'package:mornye/widgets/lyrics_finder/lyrics_finder.dart';
 import 'package:mornye/utils/lyrics_parser.dart' show LyricLine;
 import 'package:mornye/utils/retail_barcode.dart' show encodeRetailBarcode;
 import 'package:mornye/widgets/collection_hero/collection_hero.dart';

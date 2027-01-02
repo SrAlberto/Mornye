@@ -25,6 +25,16 @@ struct WindowGraphics {
   bool system_title_bar;
 };
 
+// #1245: the NVIDIA workaround below selects software Mesa before GTK
+// starts. EGL_MESA_query_driver is optional, including on Wayland.
+inline bool software_rendering_requested(const char* renderer,
+                                         const char* glx_vendor,
+                                         const char* software) {
+  return (renderer && std::strcmp(renderer, "software") == 0) ||
+         (glx_vendor && std::strcmp(glx_vendor, "mesa") == 0 && software &&
+          std::strcmp(software, "1") == 0);
+}
+
 // Mesa can run OpenGL on the CPU. Keep the normal animation policy for
 // unrecognized drivers, including when EGL cannot report a driver at all.
 inline bool is_software_driver(const char* driver) {
@@ -48,9 +58,11 @@ inline WindowGraphics window_graphics(bool zorin, bool nvidia,
   return {use_impeller, system || (zorin && !app)};
 }
 
-// On 620.85.02 NVIDIA also corrupts the non-Impeller renderer. Select Mesa
+// The proprietary NVIDIA driver can also break the non-Impeller renderer
+// on 620.85.02 and on Zorin OS with the 580 branch (#1226). Select Mesa
 // before GTK opens a display, respecting explicit renderer choices.
-inline void configure_graphics(const char* driver_version, const char* mesa) {
+inline void configure_graphics(const char* driver_version, const char* mesa,
+                               const char* os_release) {
   const char* impeller = std::getenv("MORNYE_IMPELLER");
   const char* software = std::getenv("LIBGL_ALWAYS_SOFTWARE");
   if (std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") ||
@@ -62,11 +74,16 @@ inline void configure_graphics(const char* driver_version, const char* mesa) {
   }
   std::string version;
   std::ifstream driver(driver_version);
-  if (driver >> version && version == "620.85.02" && std::ifstream(mesa).good()) {
-    setenv("__EGL_VENDOR_LIBRARY_FILENAMES", mesa, 0);
-    setenv("__GLX_VENDOR_LIBRARY_NAME", "mesa", 0);
-    setenv("LIBGL_ALWAYS_SOFTWARE", "1", 0);
+  if (!(driver >> version)) return;
+  if (version != "620.85.02") {
+    if (version != "580" && version.compare(0, 4, "580.") != 0) return;
+    std::ifstream release(os_release);
+    if (!is_zorin_os(release)) return;
   }
+  if (!std::ifstream(mesa).good()) return;
+  setenv("__EGL_VENDOR_LIBRARY_FILENAMES", mesa, 0);
+  setenv("__GLX_VENDOR_LIBRARY_NAME", "mesa", 0);
+  setenv("LIBGL_ALWAYS_SOFTWARE", "1", 0);
 }
 
 #endif  // RUNNER_GRAPHICS_ENVIRONMENT_H_

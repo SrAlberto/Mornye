@@ -108,6 +108,7 @@ class _ListeningRewindScreenState extends ConsumerState<ListeningRewindScreen>
 
   /// The songs the pages can play, as the Library is asked for them.
   ShownSongs? _suited;
+  Map<String, PlayableMedia>? _found;
   late final Ticker _ticker = createTicker(_tick);
   late final _drift = DecorativeFrameTicker(_tick);
   MaterialMotionTier _tier = MaterialMotionTier.flagship;
@@ -172,7 +173,7 @@ class _ListeningRewindScreenState extends ConsumerState<ListeningRewindScreen>
     final still = MediaQuery.disableAnimationsOf(context);
     _tier = context.isMornye
         ? MaterialMotionTier.flagship
-        : MaterialMotionScope.of(context);
+        : MaterialMotionScope.of(context, MotionArea.pictures);
     // A screen reader needs its own time for a page.
     _bySelf = !still && !MediaQuery.accessibleNavigationOf(context);
     final theme = Theme.of(context).textTheme;
@@ -242,6 +243,7 @@ class _ListeningRewindScreenState extends ConsumerState<ListeningRewindScreen>
     _pages = [_intro, if (story) ..._pagesFor(tale)];
     _toLoad = [..._digitCovers, if (story) ...tale.covers];
     _loaded = 0;
+    _found = null;
     _suited = !story
         ? null
         : ShownSongs([
@@ -577,20 +579,38 @@ class _ListeningRewindScreenState extends ConsumerState<ListeningRewindScreen>
     _paintPage(brush, under, 1);
     if (along > .0004 && under < last) {
       final page = _pages[under + 1];
-      if (!_stage.mornye) {
-        for (final (i, color) in page.edges.indexed) {
-          final ahead = (i == 0 ? .12 : .06) * math.sin(along * math.pi);
-          canvas.drawPath(
-            page.reveal((along + ahead).clamp(0.0, 1.0), _pages[under]),
-            Paint()..color = color,
-          );
-        }
+      final before = _pages[under];
+      final edges = [
+        if (!_stage.mornye)
+          for (final (i, color) in page.edges.indexed)
+            (
+              color,
+              page.reveal(
+                (along + (i == 0 ? .12 : .06) * math.sin(along * math.pi))
+                    .clamp(0.0, 1.0),
+                before,
+              ),
+            ),
+      ];
+      final window = page.reveal(along, before);
+      final there = page.opensFrom(before)
+          ? smooth(segment(along, 0, .24))
+          : 1.0;
+      if (there < 1) {
+        canvas.saveLayer(
+          (edges.firstOrNull?.$2 ?? window).getBounds().inflate(1),
+          Paint()..color = Color.fromRGBO(0, 0, 0, there),
+        );
+      }
+      for (final (color, path) in edges) {
+        canvas.drawPath(path, Paint()..color = color);
       }
       canvas
         ..save()
-        ..clipPath(page.reveal(along, _pages[under]));
+        ..clipPath(window);
       _paintPage(brush, under + 1, along);
       canvas.restore();
+      if (there < 1) canvas.restore();
     }
     if (shown > 0) {
       canvas.saveLayer(null, Paint()..color = Color.fromRGBO(0, 0, 0, shown));
@@ -622,18 +642,51 @@ class _ListeningRewindScreenState extends ConsumerState<ListeningRewindScreen>
   }
 
   /// Gives every page its song once the Library told which ones it has.
-  Future<void> _songsFound(ShownSongs suited, List<PlayedSong> found) async {
-    final owned = {
-      for (final song in found)
-        if (song.item case final item?)
-          song.track.key: playableFromLibrary(item),
-    };
-    if (owned.isEmpty && !_musicChosen) return;
+  Future<void> _songsFound(Map<String, PlayableMedia> owned) async {
+    _found = owned;
     final on = await ref.read(listeningRewindMusicProvider.future);
-    if (!mounted || suited != _suited) return;
+    if (!mounted || !identical(owned, _found)) return;
+
+    // Most stories never need a second Library read. If even the opening
+    // shortlist runs out, keep looking in listening order, a batch at a time.
+    final ranked = _rewind!.summary.tracks;
+    final suited = _suited!;
+    late final asked = {for (final t in suited.totals) t.track.key};
+    late final tried = {for (final song in owned.values) song.source};
+    var next = 0;
+    Future<Map<String, PlayableMedia>> findMore() async {
+      bool current() => mounted && identical(owned, _found);
+      while (current() && next < ranked.length) {
+        final batch = <ListeningTotal>[];
+        while (batch.length < 60 && next < ranked.length) {
+          final total = ranked[next++];
+          if (!asked.contains(total.track.key)) batch.add(total);
+        }
+        if (batch.isEmpty) break;
+        final lookup = listeningRewindSongsProvider(ShownSongs(batch));
+        final reading = ref.listenManual(lookup, (_, _) {});
+        try {
+          final found = await ref.read(lookup.future);
+          if (!current()) break;
+          final other = {
+            for (final entry in found.entries)
+              if (tried.add(entry.value.source)) entry.key: entry.value,
+          };
+          if (other.isNotEmpty) return other;
+        } finally {
+          reading.close();
+        }
+      }
+      return const {};
+    }
+
     _music
       ..page = _index
-      ..songs = RewindSongs([for (final page in _pages) page.music], owned);
+      ..songs = RewindSongs(
+        [for (final page in _pages) page.music],
+        owned,
+        findMore: findMore,
+      );
     // The Library tells again when it changes; the choice stays.
     if (_musicChosen) return;
     _musicChosen = true;
@@ -666,7 +719,10 @@ class _ListeningRewindScreenState extends ConsumerState<ListeningRewindScreen>
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
     setState(() => _sharing = true);
     try {
+      await _stage.covers.waitForPictures();
+      if (!mounted) return;
       await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
       final File? file = await captureBoundaryToPngFile(
         _captureKey,
         pixelRatio: pixelRatio,
@@ -706,11 +762,11 @@ class _ListeningRewindScreenState extends ConsumerState<ListeningRewindScreen>
       }
     }
     if (_suited case final suited?) {
-      ref.listen(shownSongsInLibraryProvider(suited), (_, found) {
-        if (found.value case final songs?) {
-          unawaited(_songsFound(suited, songs));
-        }
-      });
+      // A warm lookup may already have finished before this build.
+      final songs = ref.watch(listeningRewindSongsProvider(suited)).value;
+      if (songs != null && !identical(_found, songs)) {
+        unawaited(_songsFound(songs));
+      }
     }
     final page = _pages[_seen];
     final color = page.rowInk;

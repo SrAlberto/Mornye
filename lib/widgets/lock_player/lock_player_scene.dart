@@ -1,11 +1,20 @@
+import 'dart:async';
+import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/widgets.dart';
+import 'package:mornye/models/lock_player_look.dart';
 import 'package:mornye/models/lock_player_state.dart';
+import 'package:mornye/utils/raster_snapshots.dart';
+import 'package:mornye/widgets/lock_player/lock_glass.dart';
 import 'package:mornye/widgets/lock_player/lock_player_cover.dart';
 import 'package:mornye/widgets/lock_player/lock_player_layout.dart';
 import 'package:mornye_symbols/symbols.dart';
+
+part 'lock_player_scene_mornye.dart';
 
 double _mix(double a, double b, double t) => a + (b - a) * t;
 double _part(double t, double from, double to) =>
@@ -52,6 +61,9 @@ class LockLayer extends ChangeNotifier {
   void mark() => notifyListeners();
 }
 
+/// A layer and what it draws on a page of a size.
+typedef LockPainting = (LockLayer, void Function(Canvas canvas, Size size));
+
 /// What a finger can touch.
 enum LockTarget { previous, play, next, lyrics, favorite, line }
 
@@ -94,24 +106,44 @@ class _Digit {
 }
 
 class _SungLine {
-  _SungLine(this.line);
+  _SungLine(this.index, this.line);
 
+  final int index;
   final LockPlayerLine line;
   double top = 0;
   double height = 0;
   double? balanced;
-  final shown = LockSpring(0, 110, 1);
+  late final shown = LockSpring(0, 110, 1);
   TextPainter? painter;
   Object? look;
+
+  void dispose() {
+    painter?.dispose();
+    painter = null;
+    height = 0;
+    balanced = null;
+    look = null;
+  }
 }
 
 /// Everything on the lock screen player and how it moves. The view steps it
 /// and draws its layers; nothing here knows of widgets.
 class LockPlayerScene {
-  LockPlayerScene({this.reduced = false, this.calm = false});
+  LockPlayerScene({bool reduced = false, this.calm = false})
+    : _reduced = reduced;
+
+  /// The page in the Mornye style: glass over the cover itself.
+  factory LockPlayerScene.mornye({bool reduced, bool calm}) = _MornyeScene;
 
   /// Without motion, as the system asks for.
-  bool reduced;
+  bool get reduced => _reduced;
+  bool _reduced;
+
+  set reduced(bool value) {
+    if (_reduced == value) return;
+    _reduced = value;
+    if (value) _finishMotion();
+  }
 
   /// Without the motion that never ends: the wave and the drifting cover.
   bool calm;
@@ -124,6 +156,33 @@ class LockPlayerScene {
   final words = LockLayer();
   final buttons = LockLayer();
   final lyrics = LockLayer();
+
+  /// The layers from the back to the front, up to the cover, whose video
+  /// goes between these and [over].
+  late final under = _paintsUnder;
+  late final over = _paintsOver;
+
+  List<LockPainting> get _paintsUnder => [
+    (back, paintBack),
+    (cover, (canvas, _) => paintCover(canvas)),
+  ];
+  List<LockPainting> get _paintsOver => [
+    (edge, (canvas, _) => paintEdge(canvas)),
+    (line, (canvas, _) => paintLine(canvas)),
+    (digits, (canvas, _) => paintDigits(canvas)),
+    (words, (canvas, _) => paintWords(canvas)),
+    (buttons, (canvas, _) => paintButtons(canvas)),
+    (lyrics, (canvas, _) => paintLyrics(canvas)),
+  ];
+
+  /// Called when something starts to move that was not asked to.
+  VoidCallback? onChange;
+
+  /// The pixels of the display to a logical one, for what is drawn ahead.
+  double pixelRatio = 2;
+
+  /// What the page says under its buttons.
+  String hint = '';
 
   /// How far the page is pushed up to unlock, or down out of the way.
   final rise = LockSpring(0, 190, 1);
@@ -142,6 +201,15 @@ class LockPlayerScene {
   final _stops = <int, _Stop>{};
   int _place = 0;
   final _slide = LockSpring(0, 130, .92);
+  // A cancelled swipe can be caught immediately. A committed skip keeps
+  // moving under a second tap until the finger actually starts a swipe.
+  bool _manualSlide = false;
+  double? _caught;
+  double _pulled = 0;
+
+  @visibleForTesting
+  double get debugSlide => _slide.value - _place;
+
   final _run = LockSpring(0, 70, 1);
   final _wake = LockSpring(1, 17, 1);
   final _grab = LockSpring(0, 300, .8);
@@ -150,8 +218,10 @@ class LockPlayerScene {
   };
 
   List<_SungLine> _lines = const [];
+  final _rows = <_SungLine>[];
   Object? _linesLook;
   int _sung = 0;
+  int _end = 0;
   final _scroll = LockSpring(0, 90, 1);
   bool _lyricsOn = false;
 
@@ -163,8 +233,14 @@ class LockPlayerScene {
   double _phase = 0;
   double _drift = 0;
 
-  /// For the picture in Settings, which holds still in the middle of a song.
-  bool holdsStill = false;
+  /// For a picture of the page, which holds still in the middle of a song.
+  bool get holdsStill => _holdsStill;
+  bool _holdsStill = false;
+  set holdsStill(bool value) {
+    if (_holdsStill == value) return;
+    _holdsStill = value;
+    if (value) _finishMotion();
+  }
 
   LockPlayerState get state => _state;
   LockPlayerLayout? get layout => _to;
@@ -172,12 +248,61 @@ class LockPlayerScene {
   bool get lyricsOn => _lyricsOn;
   bool get hasLyrics => _lines.isNotEmpty;
 
+  /// Position of each laid out line relative to the singing position.
+  @visibleForTesting
+  Map<int, double> get debugLyricOffsets => {
+    for (final line in _lines)
+      if (line.height > 0) line.index: line.top - _scroll.value,
+  };
+
   LockColours get colours => _colours ??= _mixColours();
   LockColours? _colours;
 
-  /// The cover under the status bar, once it is the whole picture.
-  LockCover? get pictureCover =>
-      (_to?.edge ?? 0) == 1 ? _stops[_place]?.cover : null;
+  /// Where the parts stand on a page of [page] logical pixels.
+  LockPlayerLayout layoutOf({
+    required Size page,
+    required LockPlayerStyle style,
+    required EdgeInsets padding,
+    required double text,
+    required bool leftAlone,
+  }) => LockPlayerLayout.of(
+    page: page,
+    style: style,
+    padding: padding,
+    text: text,
+    leftAlone: leftAlone,
+  );
+
+  /// The longest side a cover is drawn at, in units.
+  double coverLength(LockPlayerLayout layout) => layout.cover.longestSide;
+
+  /// Where the cover's video goes, in units, and how round its corners are.
+  (Rect, double) filmPlace(LockPlayerLayout layout) {
+    final over = layout.waveHeight + 2;
+    final cover = layout.cover;
+    return (
+      layout.upright
+          ? Rect.fromLTRB(
+              cover.left,
+              cover.top,
+              cover.right + over,
+              cover.bottom,
+            )
+          : Rect.fromLTRB(
+              cover.left,
+              cover.top,
+              cover.right,
+              cover.bottom + over,
+            ),
+      0,
+    );
+  }
+
+  /// Whether the icons of the status bar and of the bar at the end are dark.
+  bool get darkIcons =>
+      ((_to?.edge ?? 0) == 1 ? _stops[_place]?.cover : null)?.brightTop ??
+      _light;
+  bool get darkEnd => _light;
 
   /// Whether the whole cover is there and nothing moves over it, so its video
   /// can play in its place.
@@ -201,8 +326,7 @@ class LockPlayerScene {
       _presses.values.any((spring) => !spring.rests) ||
       _time.any((digit) => !digit.turn.rests) ||
       _stops.values.any((stop) => !stop.shown.rests) ||
-      (_shownLyrics > 0 &&
-          (!_scroll.rests || _lines.any((line) => !line.shown.rests)));
+      (_shownLyrics > 0 && (!_scroll.rests || _rows.any(_lineMoves)));
 
   double get _shownLyrics => _now?.linesShown ?? 0;
 
@@ -238,9 +362,9 @@ class LockPlayerScene {
     markAll();
   }
 
-  /// [hours] and [minutes] as two digits each.
+  /// [hours] may be one digit, [minutes] are two.
   void setTime(String hours, String minutes, String date) {
-    final now = hours + minutes;
+    final now = hours.padLeft(2, '0') + minutes;
     for (var i = 0; i < 4; i++) {
       final digit = _time[i];
       if (digit.now == now[i]) continue;
@@ -261,12 +385,35 @@ class LockPlayerScene {
   }
 
   /// Takes what plays. A song that is not the one shown slides in from the
-  /// side it is on.
-  void setState(LockPlayerState state) {
+  /// side it is on. Set the clock before the first layout and on external
+  /// seeks. A paused player may not get another frame. Returns whether
+  /// the covers need checking.
+  bool setState(LockPlayerState state, {double? seconds}) {
     final first = _stops.isEmpty;
+    final before = _state;
+    final moved = seconds != null && seconds != _seconds;
     _state = state;
+    if (seconds != null) {
+      _seconds = seconds;
+      if (_shownLyrics > 0) _followLyrics();
+    }
     final song = state.song;
-    if (song == null) return;
+    if (song == null) return false;
+    if (!first &&
+        before.index == state.index &&
+        before.song == song &&
+        before.previous == state.previous &&
+        before.next == state.next &&
+        before.playing == state.playing &&
+        before.loved == state.loved &&
+        before.canLove == state.canLove) {
+      if (moved) {
+        line.mark();
+        if ((_now?.edge ?? 0) > 0) edge.mark();
+        if (_shownLyrics > 0) lyrics.mark();
+      }
+      return false;
+    }
     final tint = _stops[_place]?.tint ?? lockTintWithoutCover;
     if (first) {
       _stops[_place] = _Stop(song, tint);
@@ -279,11 +426,20 @@ class LockPlayerScene {
     }
     _put(_place - 1, state.previous, tint);
     _put(_place + 1, state.next, tint);
-    _stops.removeWhere((place, _) => (place - _place).abs() > 1);
+    _trimStops();
     _run.target = state.playing ? 1 : 0;
     if (first || reduced || holdsStill) _run.jump(_run.target);
     _colours = null;
     markAll();
+    return true;
+  }
+
+  // A quick second tap can put the outgoing page two places behind. Keep
+  // the stops the spring still has to cross, including their covers.
+  void _trimStops() {
+    final first = math.min(_slide.value.floor(), _place - 1);
+    final last = math.max(_slide.value.ceil(), _place + 1);
+    _stops.removeWhere((place, _) => place < first || place > last);
   }
 
   void _put(int place, LockPlayerSong? song, LockTint tint) {
@@ -300,6 +456,9 @@ class LockPlayerScene {
   }
 
   void _go(int place) {
+    _manualSlide = false;
+    _caught = null;
+    _pulled = 0;
     _place = place;
     _slide.target = place.toDouble();
     if (reduced || holdsStill) _slide.jump(_slide.target);
@@ -311,13 +470,18 @@ class LockPlayerScene {
     for (final place in [_place, _place + 1, _place - 1])
       if (_stops[place]?.song.cover case final String file when file.isNotEmpty)
         file,
+    for (final stop in _stops.values)
+      if (stop.cover != null && stop.song.cover.isNotEmpty) stop.song.cover,
   };
 
-  /// Gives the page the covers there are, by file.
-  void setCovers(Map<String, LockCover> covers) {
+  /// Gives the page the covers there are, by file, and null for the files
+  /// that hold no picture.
+  void setCovers(Map<String, LockCover?> covers) {
+    var changed = false;
     for (final stop in _stops.values) {
       final cover = covers[stop.song.cover];
       if (identical(cover, stop.cover)) continue;
+      changed = true;
       final first = stop.cover == null;
       stop.cover = cover;
       if (cover == null) {
@@ -331,6 +495,7 @@ class LockPlayerScene {
         }
       }
     }
+    if (!changed) return;
     _colours = null;
     markAll();
   }
@@ -344,21 +509,17 @@ class LockPlayerScene {
     markAll();
   }
 
-  void setLyrics(LockPlayerLyrics lyrics, {required bool on}) {
-    for (final line in _lines) {
-      line.painter?.dispose();
+  void setLyrics(LockPlayerLyrics lyrics, {required bool on, double? seconds}) {
+    _clearRows();
+    if (seconds != null) _seconds = seconds;
+    _lines = [];
+    for (final line in lyrics.lines) {
+      if (line.text.isNotEmpty) _lines.add(_SungLine(_lines.length, line));
     }
-    _lines = [
-      for (final line in lyrics.lines)
-        if (line.text.isNotEmpty) _SungLine(line),
-    ];
-    _linesLook = null;
     _lyricsOn = on;
-    _sung = 0;
-    _scroll.jump(0);
     _layLines();
-    _followLyrics(jump: true);
-    markAll();
+    buttons.mark();
+    if (_shownLyrics > 0) this.lyrics.mark();
   }
 
   set lyricsOn(bool on) {
@@ -367,6 +528,61 @@ class LockPlayerScene {
   }
 
   // ---- motion
+
+  // A change in accessibility settings applies to the springs that were
+  // already moving as well as the next interaction.
+  void _finishMotion() {
+    for (final spring in [
+      _turn,
+      ..._digitTurns,
+      _slide,
+      _run,
+      _wake,
+      _grab,
+      rise,
+      fall,
+      ..._presses.values,
+      for (final digit in _time) digit.turn,
+      for (final stop in _stops.values) stop.shown,
+    ]) {
+      spring.jump(spring.target);
+    }
+    _trimStops();
+    _from = _now = _to;
+    _colours = null;
+    shift.value = fall.value - rise.value;
+    if (_shownLyrics == 0) {
+      _clearRows();
+    } else {
+      _followLyrics(jump: true);
+    }
+    markAll();
+  }
+
+  /// A second press holds a returning page even before the axis is known.
+  void holdPage() {
+    rise.jump(rise.value);
+    fall.jump(fall.value);
+    if (_manualSlide) _slide.jump(_slide.value);
+    _caught = null;
+    _pulled = 0;
+  }
+
+  double _resistance(double amount) =>
+      amount != 0 && _stops[_place + amount.sign.toInt()] == null ? .16 : 1;
+
+  void releasePull() {
+    rise.target = 0;
+    fall.target = 0;
+    if (reduced || holdsStill) finishPull();
+  }
+
+  void finishPull() {
+    rise.jump(rise.target);
+    fall.jump(fall.target);
+    shift.value = fall.value - rise.value;
+    buttons.mark();
+  }
 
   /// The page before the display is on.
   void sleep() {
@@ -410,50 +626,57 @@ class LockPlayerScene {
 
   /// Follows a finger that moved [songs] of a page to the side.
   void drag(double songs) {
-    final next = _stops[_place + 1] != null;
-    final previous = _stops[_place - 1] != null;
-    // Where there is no song the page only gives a little.
-    final move = songs > 0 && !next || songs < 0 && !previous
-        ? songs * .16
-        : songs;
-    _slide.jump(_place + move.clamp(-1.0, 1.0));
+    // Undo the resistance at the ends exactly once per pull.
+    final at = _slide.value - _place;
+    final start = _caught ??= at / _resistance(at);
+    _manualSlide = true;
+    _pulled = songs;
+    final way = start + songs;
+    // Rapid skips can still have more than one page to travel.
+    final origin = start * _resistance(start);
+    final min = math.min(-1.0, origin);
+    final max = math.max(1.0, origin);
+    _slide.jump(_place + (way * _resistance(way)).clamp(min, max));
     _colours = null;
     markAll();
   }
 
   /// Lets go of the page, [speed] songs a second. Answers -1 or 1 when it
   /// goes on to that song.
-  int release(double speed) {
+  int release(double speed, {required int at}) {
     final moved = _slide.value - _place;
     final way = moved.sign.toInt();
     final goes =
         way != 0 &&
+        _pulled.sign == way &&
         _stops[_place + way] != null &&
-        (moved.abs() > .28 || speed.abs() > .9 && speed.sign == moved.sign);
-    if (goes) {
-      skip(way);
-    } else {
-      _slide.target = _place.toDouble();
-    }
-    _slide.speed = speed.clamp(-6.0, 6.0);
-    if (reduced) _slide.jump(_slide.target);
+        (_pulled.abs() > .28 || speed.abs() > .9 && speed.sign == moved.sign) &&
+        skip(way, at: at);
+    if (!goes) cancelDrag();
+    if (!reduced && !holdsStill) _slide.speed = speed.clamp(-6.0, 6.0);
     return goes ? way : 0;
   }
 
+  /// A system cancellation never commits a skip, even past the threshold.
+  void cancelDrag() {
+    if (!_manualSlide || _slide.rests && _slide.value == _place) return;
+    _slide
+      ..target = _place.toDouble()
+      ..speed = 0;
+    if (reduced || holdsStill) {
+      _slide.jump(_slide.target);
+      _colours = null;
+      markAll();
+    }
+  }
+
   /// Shows the song [way] of this one at once; the player follows.
-  bool skip(int way) {
-    final stop = _stops[_place + way];
-    if (stop == null) return false;
+  bool skip(int way, {required int at}) {
+    final next = _state.skipped(way, at: at);
+    if (next == null || _stops[_place + way] == null) return false;
     _go(_place + way);
-    _state = LockPlayerState(
-      song: stop.song,
-      previous: way > 0 ? _stops[_place - 1]?.song : null,
-      next: way > 0 ? null : _stops[_place + 1]?.song,
-      playing: _state.playing,
-      canLove: _state.canLove,
-    );
     _seconds = 0;
-    markAll();
+    setState(next);
     return true;
   }
 
@@ -463,8 +686,8 @@ class LockPlayerScene {
   void step(double elapsed, double seconds) {
     if (_to == null) return;
     final travels = !_turn.rests || _digitTurns.any((turn) => !turn.rests);
-    final slides =
-        !_slide.rests || _stops.values.any((stop) => !stop.shown.rests);
+    final sliding = !_slide.rests;
+    final slides = sliding || _stops.values.any((stop) => !stop.shown.rests);
     final wakes = !_wake.rests;
     final runs = !_run.rests;
     final presses = _presses.values.any((spring) => !spring.rests);
@@ -478,11 +701,10 @@ class LockPlayerScene {
     if (travels) {
       _now = _turn.rests && _digitTurns.every((turn) => turn.rests)
           ? _to
-          : LockPlayerLayout.lerp(_from!, _to!, _turn.value, [
-              for (final turn in _digitTurns) turn.value,
-            ]);
+          : _between(_from!, _to!);
     }
     _slide.step(elapsed);
+    if (sliding && _slide.rests) _trimStops();
     for (final stop in _stops.values) {
       stop.shown.step(elapsed);
     }
@@ -508,62 +730,73 @@ class LockPlayerScene {
     }
 
     final all = travels || slides || wakes;
-    final picture = _now!.edge > 0;
-    if (all) back.mark();
-    if (all || flows && picture) cover.mark();
-    if (all || picture && (flows || runs || moved)) edge.mark();
+    if (all) {
+      back.mark();
+      words.mark();
+    }
     if (all || runs || flows || moved || grabs) line.mark();
-    if (all || runs || ticks || flows && _now!.windowShown > 0) digits.mark();
-    if (all) words.mark();
+    _markPictures(
+      elapsed,
+      all: all,
+      runs: runs,
+      flows: flows,
+      moved: moved,
+      ticks: ticks,
+    );
     if (all || presses || runs || !rise.rests || rise.value > 0) buttons.mark();
     final push = fall.value - rise.value;
     if (shift.value != push) shift.value = push;
     if (_shownLyrics > 0) {
       final before = _sung;
       _followLyrics();
-      final scrolls = !_scroll.rests || _lines.any((line) => !line.shown.rests);
+      final sliding = !_scroll.rests;
+      final scrolls = sliding || _rows.any(_lineMoves);
       _scroll.step(elapsed);
-      for (final line in _lines) {
-        line.shown.step(elapsed);
+      if (sliding && _scroll.rests) _trimRows();
+      for (final row in _rows) {
+        _stepLine(row, elapsed);
       }
       if (all || moved || scrolls || before != _sung) lyrics.mark();
     } else if (travels) {
+      if (_to!.linesShown == 0 && _rows.isNotEmpty) _clearRows();
       lyrics.mark();
     }
   }
 
+  /// The page on its way from one look to the other.
+  LockPlayerLayout _between(LockPlayerLayout from, LockPlayerLayout to) =>
+      LockPlayerLayout.lerp(from, to, _turn.value, [
+        for (final turn in _digitTurns) turn.value,
+      ]);
+
+  /// Marks the cover and what its picture shows in.
+  void _markPictures(
+    double elapsed, {
+    required bool all,
+    required bool runs,
+    required bool flows,
+    required bool moved,
+    required bool ticks,
+  }) {
+    final picture = _now!.edge > 0;
+    if (all || flows && picture) cover.mark();
+    if (all || picture && (flows || runs || moved)) edge.mark();
+    if (all || runs || ticks || flows && _now!.windowShown > 0) digits.mark();
+  }
+
   void markAll() {
-    for (final layer in [
-      back,
-      cover,
-      edge,
-      line,
-      digits,
-      words,
-      buttons,
-      lyrics,
-    ]) {
+    for (final (layer, _) in under.followedBy(over)) {
       layer.mark();
     }
   }
 
   void dispose() {
-    for (final line in _lines) {
-      line.painter?.dispose();
-    }
+    onChange = null;
+    _clearRows();
     _texts.clear();
     _glyphs.clear();
     shift.dispose();
-    for (final layer in [
-      back,
-      cover,
-      edge,
-      line,
-      digits,
-      words,
-      buttons,
-      lyrics,
-    ]) {
+    for (final (layer, _) in under.followedBy(over)) {
       layer.dispose();
     }
   }
@@ -572,20 +805,27 @@ class LockPlayerScene {
 
   /// What lies at [point], in the layout's own units.
   LockTarget? targetAt(Offset point) {
-    final to = _to;
-    if (to == null || to.controls == 0) return null;
+    final now = _now;
+    if (now == null || now.controls == 0) return null;
     for (final (target, rect) in [
-      (LockTarget.previous, to.previous),
-      (LockTarget.play, to.play),
-      (LockTarget.next, to.next),
-      (LockTarget.favorite, to.favorite),
-      (LockTarget.lyrics, to.lyrics),
+      (LockTarget.previous, now.previous),
+      (LockTarget.play, now.play),
+      (LockTarget.next, now.next),
+      (LockTarget.favorite, now.favorite),
+      (LockTarget.lyrics, now.lyrics),
     ]) {
       if (target == LockTarget.lyrics && !hasLyrics) continue;
       if (target == LockTarget.favorite && !_state.canLove) continue;
-      if (touchArea(to, rect).contains(point)) return target;
+      if (touchArea(now, rect).contains(point)) return target;
     }
-    if (_length > 0 && lineArea(to).contains(point)) return LockTarget.line;
+    if (_length > 0 && lineArea(now).contains(point)) {
+      // On a wide page the line turns through the middle of its bounding
+      // box. Keep the touch area close to it as it turns.
+      final along = now.lineEnd - now.lineStart;
+      final delta = point - now.lineStart;
+      final across = delta.dx * along.dy - delta.dy * along.dx;
+      if (across.abs() <= 24 * along.distance) return LockTarget.line;
+    }
     return null;
   }
 
@@ -598,10 +838,11 @@ class LockPlayerScene {
       Rect.fromPoints(layout.lineStart, layout.lineEnd).inflate(24);
 
   double partAt(Offset point) {
-    final to = _to!;
-    return to.upright
-        ? (point.dy - to.lineStart.dy) / (to.lineEnd.dy - to.lineStart.dy)
-        : (point.dx - to.lineStart.dx) / (to.lineEnd.dx - to.lineStart.dx);
+    final now = _now!;
+    final along = now.lineEnd - now.lineStart;
+    final delta = point - now.lineStart;
+    if (along.distanceSquared == 0) return 0;
+    return (delta.dx * along.dx + delta.dy * along.dy) / along.distanceSquared;
   }
 
   // ---- drawing
@@ -635,14 +876,9 @@ class LockPlayerScene {
 
   /// Draws the whole page at once, for a picture of it.
   void paint(Canvas canvas, Size size) {
-    paintBack(canvas, size);
-    paintCover(canvas);
-    paintEdge(canvas);
-    paintLine(canvas);
-    paintDigits(canvas);
-    paintWords(canvas);
-    paintButtons(canvas);
-    paintLyrics(canvas);
+    for (final (_, draw) in under.followedBy(over)) {
+      draw(canvas, size);
+    }
   }
 
   void paintBack(Canvas canvas, Size size) {
@@ -985,7 +1221,7 @@ class LockPlayerScene {
     final at = _slide.value;
     final first = at.floor();
     for (final place in [first, first + 1]) {
-      final cover = _stops[place]?.cover;
+      final cover = _stops[place]?.cover?.window;
       final x = (place - at) * window.width * 1.12;
       if (cover == null || x.abs() > window.width * 1.1) continue;
       canvas
@@ -998,8 +1234,8 @@ class LockPlayerScene {
           ),
         )
         ..drawImageRect(
-          cover.window,
-          lockCoverSquare(cover.window),
+          cover,
+          lockCoverSquare(cover),
           Rect.fromCenter(
             center: center.translate(x, 0),
             width: side,
@@ -1236,7 +1472,11 @@ class LockPlayerScene {
 
   // ---- lyrics
 
-  static const _lineGap = .42;
+  /// The room between two lines and the height of a row, over the type size,
+  /// and how far the letters stand apart.
+  double get _lineGap => .42;
+  double get _rowHeight => 1.13;
+  double get _lineSpacing => -.022;
   static const _balanceSteps = 6;
 
   TextPainter _linePainter(
@@ -1245,7 +1485,7 @@ class LockPlayerScene {
     double width,
     List<(int, int, double)> parts,
   ) {
-    final style = _style(size, 740, spacing: -.022, height: 1.13);
+    final style = _style(size, 740, spacing: _lineSpacing, height: _rowHeight);
     final text = line.line.text;
     return TextPainter(
       textDirection: _directionOf(text),
@@ -1265,67 +1505,150 @@ class LockPlayerScene {
   void _layLines() {
     final to = _to;
     if (to == null || _lines.isEmpty) return;
-    final look = (to.lines.width, to.lineSize);
-    if (_linesLook == look) return;
-    _linesLook = look;
-    var top = 0.0;
-    for (final line in _lines) {
-      final painter = _linePainter(line, to.lineSize, to.lines.width, [
-        (0, line.line.text.length, 1),
-      ]);
-      line
-        ..top = top
-        ..height = painter.height
-        ..balanced = null
-        ..look = null;
-      painter.dispose();
-      top += line.height + to.lineSize * _lineGap;
+    if (to.linesShown == 0 && _shownLyrics == 0) {
+      _clearRows();
+      return;
     }
+    final look = (to.lines.size, to.lineSize);
+    if (_linesLook == look) return;
+    _clearRows();
+    _linesLook = look;
     _followLyrics(jump: true);
+  }
+
+  void _clearRows() {
+    for (final line in _rows) {
+      _releaseLine(line);
+    }
+    _rows.clear();
+    _linesLook = null;
+    _sung = _end = 0;
+    _scroll.jump(0);
+  }
+
+  void _releaseLine(_SungLine line) => line.dispose();
+
+  bool _lineMoves(_SungLine line) => !line.shown.rests;
+
+  void _stepLine(_SungLine line, double elapsed) => line.shown.step(elapsed);
+
+  void _aimLine(_SungLine line, {required bool jump}) {
+    line.shown.target = _shownAhead(line.index - _sung);
+    if (jump) line.shown.jump(line.shown.target);
+  }
+
+  void _trimRows() {
+    _rows.removeWhere((line) {
+      if (line.index >= _sung && line.index < _end) return false;
+      _releaseLine(line);
+      return true;
+    });
   }
 
   /// The narrowest width that keeps the number of rows, so that no row ends
   /// in a single short word.
   double _balancedWidth(_SungLine line, double size, double width) {
     final rows = line.height;
-    if (rows < size * 1.13 * 1.5) return width;
+    if (rows < size * _rowHeight * 1.5) return width;
     var narrow = width * .5;
     var wide = width;
-    for (var i = 0; i < _balanceSteps; i++) {
-      final middle = (narrow + wide) / 2;
-      final painter = _linePainter(line, size, middle, [
-        (0, line.line.text.length, 1),
-      ]);
-      final fits =
-          painter.height <= rows + 1 && painter.minIntrinsicWidth <= middle;
+    // Shape the text only once. All six trials differ in width alone.
+    final painter = _linePainter(line, size, (narrow + wide) / 2, [
+      (0, line.line.text.length, 1),
+    ]);
+    try {
+      for (var i = 0; i < _balanceSteps; i++) {
+        final middle = (narrow + wide) / 2;
+        if (i > 0) painter.layout(maxWidth: middle);
+        final fits =
+            painter.height <= rows + 1 && painter.minIntrinsicWidth <= middle;
+        fits ? wide = middle : narrow = middle;
+      }
+      return wide;
+    } finally {
       painter.dispose();
-      fits ? wide = middle : narrow = middle;
     }
-    return wide;
   }
 
   void _followLyrics({bool jump = false}) {
-    if (_lines.isEmpty) return;
-    var now = 0;
-    for (var i = 0; i < _lines.length; i++) {
-      if (_seconds < _lines[i].line.start - .25) break;
-      now = i;
+    if (_linesLook == null) return;
+    var now = _sung;
+    if (_seconds < _lines[now].line.start - .25) now = 0;
+    while (now + 1 < _lines.length &&
+        _seconds >= _lines[now + 1].line.start - .25) {
+      now++;
     }
+    if (!jump && now == _sung) return;
     _sung = now;
-    _scroll.target = _lines[now].top;
-    if (jump || reduced) _scroll.jump(_scroll.target);
-    const following = [1.0, .42, .3, .2, .14];
-    for (var i = 0; i < _lines.length; i++) {
-      final ahead = i - now;
-      final shown = _lines[i].shown
-        ..target = ahead < 0
-            ? 0
-            : ahead < following.length
-            ? following[ahead]
-            : .1;
-      if (jump || reduced) shown.jump(shown.target);
+    final to = _to!;
+    final size = to.lineSize;
+    final gap = size * _lineGap;
+    final height = to.lines.height;
+    final instant = jump || reduced;
+    // Only lay out the destination, even on a seek across a whole song.
+    final added = <_SungLine>[];
+    _end = now;
+    var top = 0.0;
+    do {
+      final line = _lines[_end++];
+      if (line.height == 0) {
+        final painter = _linePainter(line, size, to.lines.width, [
+          (0, line.line.text.length, 1),
+        ]);
+        line.height = painter.height;
+        painter.dispose();
+        _aimLine(line, jump: true);
+        added.add(line);
+      }
+      top += line.height + gap;
+    } while (_end < _lines.length && top < height + size);
+
+    // Keep the lines still on screen. During a reversal they can belong
+    // to either page. Anchor the new layout to the nearest of them so a
+    // wrapped line changes neither its position nor its velocity.
+    _SungLine? anchor;
+    _rows.removeWhere((line) {
+      final y = line.top - _scroll.value;
+      final visible = !instant && y + line.height + size * 2 >= 0 && y < height;
+      if (!visible && (line.index < now || line.index >= _end)) {
+        _releaseLine(line);
+        return true;
+      }
+      if (visible &&
+          (anchor == null || y.abs() < (anchor!.top - _scroll.value).abs())) {
+        anchor = line;
+      }
+      _aimLine(line, jump: instant);
+      return false;
+    });
+    final before = anchor?.top;
+    _rows
+      ..addAll(added)
+      ..sort((a, b) => a.index.compareTo(b.index));
+    top = 0;
+    for (final line in _rows) {
+      line.top = top;
+      top += line.height + gap;
     }
+    _scroll.target = _lines[now].top;
+    if (before == null) {
+      _scroll.jump(_scroll.target);
+    } else {
+      _scroll.value += anchor!.top - before;
+    }
+    if (_scroll.rests) _trimRows();
   }
+
+  /// How much of a line is seen that comes [ahead] lines after the one sung.
+  double _shownAhead(int ahead) => switch (ahead) {
+    < 0 => 0,
+    0 => 1,
+    1 => .42,
+    2 => .3,
+    3 => .2,
+    4 => .14,
+    _ => .1,
+  };
 
   /// How much of a word that starts at [start] is sung, until [end].
   double _sungPart(double start, double end) => _mix(
@@ -1339,13 +1662,20 @@ class LockPlayerScene {
     if (alpha <= .004 || _lines.isEmpty) return;
     final zone = now.lines;
     final size = now.lineSize;
+    // On their way the time and the cover lie behind the lines, so there the
+    // lines themselves fade. At rest the page over them costs less.
+    final travels = !identical(now, _to) || alpha < 1;
+    final area = Rect.fromLTRB(
+      zone.left - 6,
+      zone.top,
+      zone.right + 6,
+      zone.bottom,
+    );
     canvas
       ..save()
-      ..clipRect(
-        Rect.fromLTRB(zone.left - 6, zone.top, zone.right + 6, zone.bottom),
-      );
-    for (var i = 0; i < _lines.length; i++) {
-      final line = _lines[i];
+      ..clipRect(area);
+    if (travels) canvas.saveLayer(area, Paint());
+    for (final line in _rows) {
       final y = zone.top + line.top - _scroll.value + size * 1.05;
       if (y > zone.bottom) break;
       final shown = line.shown.value.clamp(0.0, 1.0) * alpha;
@@ -1355,7 +1685,7 @@ class LockPlayerScene {
       final text = line.line.text;
       final words = line.line.words;
       final parts = <(int, int, double)>[];
-      if (i != _sung) {
+      if (line.index != _sung) {
         parts.add((0, text.length, stepped(shown)));
       } else if (words.isEmpty) {
         final start = line.line.start;
@@ -1390,7 +1720,7 @@ class LockPlayerScene {
       }
       line.painter!.paint(canvas, Offset(zone.left, y));
     }
-    // The page fades over both ends.
+    // Both ends fade.
     final page = colours.page;
     void fade(double from, double to) => canvas.drawRect(
       Rect.fromLTRB(
@@ -1400,6 +1730,7 @@ class LockPlayerScene {
         from < to ? to : from + 6,
       ),
       Paint()
+        ..blendMode = travels ? BlendMode.dstOut : BlendMode.srcOver
         ..shader = ui.Gradient.linear(Offset(0, from), Offset(0, to), [
           page,
           page.withValues(alpha: 0),
@@ -1407,6 +1738,7 @@ class LockPlayerScene {
     );
     fade(zone.top, zone.top + 34);
     fade(zone.bottom, zone.bottom - 90);
+    if (travels) canvas.restore();
     canvas.restore();
   });
 
@@ -1414,7 +1746,7 @@ class LockPlayerScene {
 
   static const _family = 'Google Sans Flex';
 
-  static TextStyle _style(
+  TextStyle _style(
     double size,
     double weight, {
     double spacing = 0,

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:mornye/models/animation_choice.dart';
 import 'package:mornye/services/audio_file_open_service.dart';
 import 'package:audio_service/audio_service.dart' show AudioService;
 import 'package:crypto/crypto.dart';
@@ -21,12 +22,16 @@ import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/theme_settings.dart';
 import 'package:mornye/lock_screen_main.dart';
 import 'package:mornye/providers/app_icon_provider.dart';
+import 'package:mornye/providers/automatic_preamp_sync.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/library_mixes_provider.dart'
+    show installBrowserMixes;
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/lock_player_wiring.dart';
 import 'package:mornye/providers/media_kinds_wiring.dart';
 import 'package:mornye/providers/moving_cover_wiring.dart';
+import 'package:mornye/providers/outside_wiring.dart';
 import 'package:mornye/providers/system_search_wiring.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/runtime_profile_provider.dart';
@@ -34,6 +39,7 @@ import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
 import 'package:mornye/providers/user_profile_provider.dart';
 import 'package:mornye/services/notification_service.dart';
+import 'package:mornye/services/opened_audio_cache.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/runtime_profile.dart';
 import 'package:mornye/services/share_intent_service.dart';
@@ -49,6 +55,7 @@ import 'package:mornye/services/activity_attachment.dart';
 import 'package:mornye/services/app_crash_service.dart';
 import 'package:mornye/services/app_icon_service.dart';
 import 'package:mornye/services/background_favorites.dart';
+import 'package:mornye/services/backend_network_watch.dart';
 import 'package:mornye/services/desktop_deep_links.dart';
 import 'package:mornye/services/desktop_diagnostics.dart';
 import 'package:mornye/services/desktop_library_watcher.dart';
@@ -70,6 +77,7 @@ import 'package:mornye/services/player_widget_service.dart';
 import 'package:mornye/screens/library_hit_page.dart';
 import 'package:mornye/screens/outside_page.dart';
 import 'package:mornye/screens/now_playing_screen.dart';
+import 'package:mornye/screens/tv/tv_player_page.dart';
 import 'package:mornye/theme/material_motion.dart' show MaterialMotionTier;
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/android_tv.dart';
@@ -90,7 +98,11 @@ import 'package:mornye/widgets/desktop/desktop_table_columns.dart'
 import 'package:mornye/widgets/desktop/desktop_wheel_smoother.dart';
 import 'package:mornye/widgets/desktop/desktop_window.dart'
     show listenDesktopWindowFullScreen, loadDesktopWindowFrame;
+import 'package:mornye/widgets/mornye_tablet_shell.dart'
+    show restoreMornyeTabletSidebar;
 import 'package:mornye/widgets/opening/app_opening.dart';
+import 'package:mornye/widgets/player_look/look_dock.dart' show LookDock;
+import 'package:mornye/widgets/tv/tv_room.dart' show tvRoom;
 
 final _log = AppLogger('Main');
 _StartupBenchmark? _startupBenchmark;
@@ -200,6 +212,12 @@ void main() {
           'roxmltree',
         ], await rootBundle.loadString('assets/licenses/native_data_jobs.txt'));
         yield LicenseEntryWithLineBreaks(const [
+          'TinyASR',
+        ], await rootBundle.loadString('assets/licenses/tinyasr.txt'));
+        yield LicenseEntryWithLineBreaks(const [
+          'Demucs',
+        ], await rootBundle.loadString('assets/licenses/demucs.txt'));
+        yield LicenseEntryWithLineBreaks(const [
           'Unihan (Unicode Han Database)',
           'phrase-pinyin-data',
         ], await rootBundle.loadString('assets/licenses/romanization.txt'));
@@ -275,6 +293,7 @@ void main() {
       musicPlayerRuntime.configure(bootstrapSettings);
       installMediaKindPlayback();
       if (Platform.isAndroid) {
+        installBrowserMixes(musicPlayerRuntime);
         AudioService.setAndroidBrowserStartHandler(_startBrowserPlayback);
       }
       if (isDesktopPlatform) {
@@ -283,8 +302,11 @@ void main() {
         desktopMiniPlayerLyrics.value = PageChoices.miniPlayerLyrics;
         desktopBindings.restore(prefs);
         restoreDesktopSongsColumns(prefs);
+      } else {
+        restoreMornyeTabletSidebar(prefs);
       }
       final bootstrapTheme = loadBootstrapThemeSettings(prefs);
+      _dressOutside(bootstrapSettings, bootstrapTheme);
       final initialSafValidation = safValidation == null
           ? null
           : _detectInitialSafAccessLoss(safValidation);
@@ -414,7 +436,16 @@ void main() {
               await WidgetsBinding.instance.endOfFrame;
               final navigator =
                   AppNavigationService.rootNavigatorKey.currentState;
-              if (navigator != null && handler.mediaItem.value != null) {
+              final context = navigator?.context;
+              if (navigator == null ||
+                  context == null ||
+                  !context.mounted ||
+                  handler.mediaItem.value == null) {
+                return;
+              }
+              if (tvRoom(context)) {
+                openTvPlayer(context);
+              } else if (!LookDock.openBeside()) {
                 unawaited(
                   navigator.push<void>(
                     NowPlayingRoute(child: const NowPlayingScreen()),
@@ -555,6 +586,13 @@ class _StartupBenchmark {
   }
 }
 
+/// Tells the widgets their style before the first song reaches them; the app
+/// shell, which follows changes, may never open.
+void _dressOutside(AppSettings settings, ThemeSettings theme) {
+  final look = settings.outsideLook;
+  NotificationService().updateLook(look, dress: widgetDressOf(look, theme));
+}
+
 /// The player, its saved session and the media controls, from the stored
 /// settings, for a media browser such as Android Auto that starts the app
 /// without an Activity. The app shell takes the controls over once it opens.
@@ -572,10 +610,12 @@ Future<void> _startBackgroundPlayback() async {
       unknownTitle: l10n.unknownTitle,
       unknownArtist: l10n.unknownArtist,
     );
+    final theme = loadBootstrapThemeSettings(prefs);
+    _dressOutside(settings, theme);
     final dependencies = runtime.dependencies;
     runtime.configureBackgroundNotification(
       presentation: PlaybackNotification(
-        mornye: loadBootstrapThemeSettings(prefs).style == AppThemeStyle.mornye,
+        mornye: theme.style == AppThemeStyle.mornye,
         favoriteLabel: l10n.trackOptionAddToLoved,
         unfavoriteLabel: l10n.trackOptionRemoveFromLoved,
         shuffleOnLabel: l10n.nowPlayingShuffleOn,
@@ -589,6 +629,7 @@ Future<void> _startBackgroundPlayback() async {
       ),
     );
     installMediaKindPlayback();
+    installBrowserMixes(runtime);
     AudioService.setAndroidBrowserStartHandler(_startBrowserPlayback);
     unawaited(AppActionService.instance.answerAssistant(_playForAssistant));
     await _startBrowserPlayback();
@@ -748,6 +789,7 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
   ProviderSubscription<Object?>? _movingCoverSub;
   List<ProviderSubscription<Object?>> _lockPlayerSubs = const [];
   SystemSearchSync? _systemSearch;
+  AutomaticPreampSync? _automaticPreamp;
 
   @override
   void initState() {
@@ -756,6 +798,7 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _logRefreshRate();
+      BackendNetworkWatch.instance.start();
       unawaited(TrackArtworkFolder.instance.initialize());
       _verificationNotificationSubscription =
           PlatformBridge.verificationNotificationEvents().listen(
@@ -782,10 +825,16 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
       installAppPodcastChapters(ref);
       _stationMovesSub = watchStationMoves(ref);
       _browserStartsUndo = noteBrowserStarts(ref);
+      _automaticPreamp = AutomaticPreampSync(ref);
       if (Platform.isAndroid) {
-        LockPlayerService.instance.calm =
-            ref.read(materialMotionTierProvider) == MaterialMotionTier.low;
-        _lockPlayerSubs = watchLockPlayer(ref);
+        final device = ref.read(materialMotionTierProvider);
+        final calm = ref.listenManual(
+          chosenMotionTierProvider(MotionArea.player),
+          (_, tier) => LockPlayerService.instance.calm =
+              (tier ?? device) == MaterialMotionTier.low,
+          fireImmediately: true,
+        );
+        _lockPlayerSubs = [calm, ...watchLockPlayer(ref)];
       }
       if (Platform.isIOS) {
         _movingCoverSub = watchMovingCover(ref);
@@ -807,6 +856,7 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
     _verificationNotificationSubscription?.cancel();
     _extensionAuthCallbackSubscription?.cancel();
     unawaited(_deepLinks?.dispose());
+    BackendNetworkWatch.instance.stop();
     _desktopLibraryWatchSub?.close();
     _stationMovesSub?.close();
     _browserStartsUndo?.call();
@@ -815,6 +865,7 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
       subscription.close();
     }
     _systemSearch?.dispose();
+    _automaticPreamp?.dispose();
     _stopDesktopLibraryWatcher();
     NotificationService().verificationNotifications.setHandler(null);
     super.dispose();
@@ -1063,6 +1114,10 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
       ]);
     } catch (e) {
       debugPrint('Failed to initialize app services: $e');
+    }
+    if (Platform.isAndroid) {
+      await Future<void>.delayed(const Duration(seconds: 40));
+      await deleteOldOpenedAudio();
     }
   }
 

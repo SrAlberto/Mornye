@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
 import 'package:mornye/screens/settings/appearance_settings_page.dart';
@@ -31,8 +32,10 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/settings_search_catalog.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
+import 'package:mornye/widgets/repainting_slide_transition.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/settings_part_scope.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/page_back.dart';
@@ -44,6 +47,29 @@ const _computer = Size(1160, 760);
 
 final _l10n = lookupAppLocalizations(const Locale('en'));
 
+class _MovingTile implements PlaceTiles {
+  Rect rect = const Rect.fromLTWH(16, 190, 180, 166);
+  int reads = 0;
+
+  @override
+  Rect rectOf(SettingsPlace place, RenderObject within) {
+    reads++;
+    return rect;
+  }
+
+  @override
+  Size sizeOf(SettingsPlace place) => rect.size;
+
+  @override
+  bool isBroad(SettingsPlace place) => false;
+
+  @override
+  double arrivalOf(SettingsPlace place) => 1;
+
+  @override
+  void opened(SettingsPlaceRoute route) {}
+}
+
 Future<ProviderContainer> _pump(
   WidgetTester tester, {
   Size size = _phone,
@@ -54,6 +80,7 @@ Future<ProviderContainer> _pump(
   bool computer = false,
   bool still = true,
   bool settle = true,
+  bool blur = false,
   MaterialMotionTier tier = MaterialMotionTier.flagship,
   double text = 1,
   TextDirection? direction,
@@ -77,6 +104,7 @@ Future<ProviderContainer> _pump(
     overrides: [
       initialSettingsProvider.overrideWithValue(settings),
       settingsLinkInUseProvider.overrideWithValue(false),
+      if (blur) backdropBlurEnabledProvider.overrideWithValue(true),
       pictureSongsProvider.overrideWith((ref) => const []),
       pictureFilesProvider.overrideWith((ref) => const PictureFiles()),
     ],
@@ -492,6 +520,46 @@ void main() {
     }
   });
 
+  testWidgets('tabs keep one slide and follow a moving tile through Back', (
+    tester,
+  ) async {
+    await _pump(tester, still: false);
+    final tile = _MovingTile();
+    final route = SettingsPlaceRoute(place: SettingsPlace.lyrics, tiles: tile);
+    Navigator.of(tester.element(_tile(SettingsPlace.lyrics))).push(route);
+    await _settle(tester);
+    final tabs = find.byType(PlaceTabs);
+    final slide = find.ancestor(
+      of: tabs,
+      matching: find.byType(RepaintingTranslation),
+    );
+    final top = tester.getTopLeft(tabs).dy;
+    final frames = <Widget>{};
+    for (final open in [.92, .73, .66, .73, .92]) {
+      tile.rect = tile.rect.translate(0, 4);
+      route.holdAt(open);
+      await tester.pump(const Duration(microseconds: 8333));
+      frames.add(tester.widget(slide));
+      final travel = tile.rect.bottom - (top - 10);
+      expect(
+        tester.getTopLeft(tabs).dy,
+        closeTo(top + (1 - open) * travel, .01),
+      );
+    }
+    var reads = 0;
+    for (final open in [.42, .3, .22, .12, .07, .14, .2]) {
+      tile.reads = 0;
+      route.holdAt(open);
+      await tester.pump(const Duration(microseconds: 8333));
+      reads += tile.reads;
+    }
+    // Only the picture needs its origin once the tabs have faded out.
+    expect((reads, frames.length), (7, 1));
+    route.letGo(close: false);
+    await _settle(tester);
+    expect(tester.getTopLeft(tabs).dy, closeTo(top, .01));
+  });
+
   testWidgets('the groups of a place are all there before they fade in', (
     tester,
   ) async {
@@ -650,6 +718,9 @@ void main() {
       120,
       [33333, 25000, 33334, 33333, 50000, 16666, 8333],
     ),
+    // A long gap followed a regular frame. The card used to jump from
+    // 18% to 73% on the last tick.
+    (SettingsPlace.lyrics, 120, [16667, 33333, 58334, 33333, 8333, 116673]),
     (
       SettingsPlace.appearance,
       120,
@@ -710,6 +781,84 @@ void main() {
       expect(largest, lessThan(hz == 120 ? .14 : .21));
       await _settle(tester);
       expect(route.opening.isCompleted, isTrue);
+    });
+  }
+
+  // Twelve 120 Hz intervals can be just shy of 100 ms after rounding.
+  for (final gap in [99996, 100000]) {
+    testWidgets('a late frame halfway back to Lyrics keeps moving ($gap us)', (
+      tester,
+    ) async {
+      tester.view.display.refreshRate = 120;
+      addTearDown(tester.view.display.resetRefreshRate);
+      await _pump(tester, still: false);
+      await _open(tester, SettingsPlace.lyrics);
+      final page = find.byType(SettingsPlacePage);
+      final route = tester.widget<SettingsPlacePage>(page).route;
+      route.navigator!.pop();
+      await tester.pump();
+      const tick = Duration(microseconds: 8333);
+      for (var i = 0; i < 13; i++) {
+        await tester.pump(tick);
+      }
+      await tester.pump(tick * 2);
+      final before = route.opening.value;
+      expect(before, inInclusiveRange(.45, .55));
+      await tester.pump(Duration(microseconds: gap));
+      final after = route.opening.value;
+      expect(before - after, inExclusiveRange(0, .1));
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(tick);
+      }
+      expect(page, findsNothing);
+    });
+  }
+
+  for (final place in [SettingsPlace.lyrics, SettingsPlace.general]) {
+    testWidgets('${place.name} picture and card share every 120 Hz step', (
+      tester,
+    ) async {
+      tester.view.display.refreshRate = 120;
+      addTearDown(tester.view.display.resetRefreshRate);
+      final container = await _pump(tester, still: false, density: 2);
+      final motion = container.read(placeMotionProvider);
+      final tile = _tile(place);
+      await tester.ensureVisible(tile);
+      await tester.pump();
+      await tester.tap(tile);
+      await tester.pump();
+      final page = find.byType(SettingsPlacePage, skipOffstage: false);
+      final route = tester.widget<SettingsPlacePage>(page).route;
+      const step = Duration(microseconds: 8333);
+      var gridTicks = 0;
+      motion.addListener(() => gridTicks++);
+      Future<void> sample() async {
+        await tester.pump(step);
+        await tester.pump(step);
+        final deltas = <int>[];
+        gridTicks = 0;
+        for (var i = 0; i < 16; i++) {
+          final before = motion.pictures.pictureTime;
+          final open = route.opening.value;
+          await tester.pump(step);
+          expect(route.opening.value, isNot(open));
+          deltas.add(((motion.pictures.pictureTime - before) * 1e6).round());
+        }
+        expect(deltas, everyElement(step.inMicroseconds));
+        // Background decoration still gets only the shared idle ticks.
+        expect(gridTicks, lessThanOrEqualTo(5));
+      }
+
+      await sample();
+      await _settle(tester);
+      route.holdAt(.48);
+      await tester.pump(step);
+      route.letGo(close: false);
+      await sample();
+      await _settle(tester);
+      route.navigator!.pop();
+      await sample();
+      await _settle(tester);
     });
   }
 
@@ -931,6 +1080,152 @@ void main() {
     });
   }
 
+  for (final size in [_phone, const Size(800, 1280)]) {
+    testWidgets(
+      'a returning tile can open again from the same bounds on $size',
+      (tester) async {
+        await _pump(tester, still: false, size: size);
+        final tile = _tile(SettingsPlace.playback);
+        final spot = tester.getCenter(tile);
+        final page = find.byType(SettingsPlacePage);
+        final card = find.descendant(
+          of: page,
+          matching: find.byType(PlaceTileBox),
+        );
+        await _tap(tester, tile);
+        const frame = Duration(microseconds: 8333);
+        for (final until in [.3, .09, .008]) {
+          final old = tester.widget<SettingsPlacePage>(page).route;
+          old.navigator!.pop();
+          await tester.pump();
+          for (var i = 0; i < 100 && old.opening.value > until; i++) {
+            await tester.pump(frame);
+          }
+          final before = old.opening.value;
+          expect(before, inExclusiveRange(0, until + .001));
+          final rect = tester.getRect(card);
+          await tester.tapAt(spot);
+          await tester.pump();
+          await tester.pump();
+          expect(page, findsOneWidget);
+          final next = tester.widget<SettingsPlacePage>(page).route;
+          expect(next.isCurrent, isTrue);
+          expect(next.opening.value, closeTo(before, .001));
+          expect(tester.getRect(card), rectMoreOrLessEquals(rect, epsilon: .1));
+          await tester.pump(frame);
+          expect(next.opening.value, greaterThan(before));
+          await _settle(tester);
+        }
+        await tester.binding.handlePopRoute();
+        await _settle(tester);
+        expect(page, findsNothing);
+        expect(tile.hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('a hidden grid tile cannot open under a closing page', (
+    tester,
+  ) async {
+    await _pump(tester, still: false);
+    final tile = _tile(SettingsPlace.playback);
+    final spot = tester.getCenter(tile);
+    await _tap(tester, tile);
+    final page = find.byType(SettingsPlacePage);
+    final old = tester.widget<SettingsPlacePage>(page).route;
+    old.navigator!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 48));
+    expect(old.opening.value, greaterThan(.6));
+    await tester.tapAt(spot);
+    await _settle(tester);
+    expect(page, findsNothing);
+    expect(tile.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('a press starting before the tiles return stays out', (
+    tester,
+  ) async {
+    await _pump(tester, still: false);
+    final spot = tester.getCenter(_tile(SettingsPlace.layout));
+    await _tap(tester, _tile(SettingsPlace.playback));
+    final page = find.byType(SettingsPlacePage);
+    final old = tester.widget<SettingsPlacePage>(page).route;
+    old.navigator!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 48));
+    expect(old.opening.value, greaterThan(.6));
+    final finger = await tester.startGesture(spot);
+    for (var i = 0; i < 14; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(old.opening.value, inExclusiveRange(0, .3));
+    await finger.up();
+    await _settle(tester);
+    expect(page, findsNothing);
+    await _tap(tester, _tile(SettingsPlace.layout));
+    expect(
+      tester.widget<SettingsPlacePage>(page).route.place.value,
+      SettingsPlace.layout,
+    );
+  });
+
+  testWidgets('a returning tile keeps the tab and the scrolled header', (
+    tester,
+  ) async {
+    await _pump(tester, still: false, size: const Size(380, 700));
+    final tile = _tile(SettingsPlace.appearance);
+    final spot = tester.getCenter(tile);
+    final page = find.byType(SettingsPlacePage);
+    final card = find.descendant(of: page, matching: find.byType(PlaceTileBox));
+    await _tap(tester, tile);
+    await _tap(tester, _tab(SettingsPart.text));
+    final list = find.descendant(
+      of: page,
+      matching: find.byType(CustomScrollView),
+    );
+    ScrollPosition scroll() =>
+        tester.widget<CustomScrollView>(list).controller!.position;
+    scroll().jumpTo(130);
+    await _settle(tester);
+    final scrolled = scroll().pixels;
+    expect(scrolled, greaterThan(0));
+    final old = tester.widget<SettingsPlacePage>(page).route;
+    old.navigator!.pop();
+    await tester.pump();
+    const frame = Duration(milliseconds: 16);
+    for (var i = 0; i < 50 && old.opening.value > .4; i++) {
+      await tester.pump(frame);
+    }
+    final finger = await tester.startGesture(spot);
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(frame);
+    }
+    final rect = tester.getRect(card);
+    final before = old.opening.value;
+    expect(before, inExclusiveRange(0, .4));
+    await finger.up();
+    await tester.pump();
+    await tester.pump();
+    expect(page, findsOneWidget);
+    expect(tester.getRect(card), rectMoreOrLessEquals(rect, epsilon: .1));
+    await _settle(tester);
+    expect(scroll().pixels, closeTo(scrolled, .1));
+    expect(
+      tester.widget<PlaceTabs>(find.byType(PlaceTabs)).selected,
+      SettingsPart.text,
+    );
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    await _tap(tester, tile);
+    expect(
+      tester.widget<PlaceTabs>(find.byType(PlaceTabs)).selected,
+      SettingsPart.theme,
+    );
+    expect(scroll().pixels, 0);
+  });
+
   testWidgets('a page goes back into its tile, however far down it is', (
     tester,
   ) async {
@@ -1066,6 +1361,58 @@ void main() {
     return shift.invocation.positionalArguments.first as double;
   }
 
+  for (final direction in TextDirection.values) {
+    testWidgets('the first picture movement can change part in $direction', (
+      tester,
+    ) async {
+      await _pump(tester, direction: direction, still: false);
+      await _open(tester, SettingsPlace.appearance);
+      final picture = find.descendant(
+        of: find.byType(SettingsPlacePage),
+        matching: find.byType(PlaceTileBox),
+      );
+      final finger = await tester.startGesture(tester.getCenter(picture));
+      final dx = direction == TextDirection.ltr ? -76.0 : 76.0;
+      await finger.moveBy(Offset(dx, 0));
+      await tester.pump();
+      final shift = firstPictureShift(tester);
+      await finger.up();
+      await _settle(tester);
+      expect(shift, closeTo(dx * .8, .001));
+      final tabs = tester.widget<PlaceTabs>(find.byType(PlaceTabs));
+      expect(tabs.selected, SettingsPart.text);
+    });
+  }
+
+  testWidgets('a touch holds a returning picture before the next move', (
+    tester,
+  ) async {
+    await _pump(tester, still: false);
+    await _open(tester, SettingsPlace.appearance);
+    final picture = find.descendant(
+      of: find.byType(SettingsPlacePage),
+      matching: find.byType(PlaceTileBox),
+    );
+    final centre = tester.getCenter(picture);
+    final finger = await tester.startGesture(centre);
+    await finger.moveBy(const Offset(-36, 0));
+    await finger.moveBy(const Offset(-48, 0));
+    await finger.cancel();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 24));
+    final caught = firstPictureShift(tester);
+    final next = await tester.startGesture(centre);
+    await tester.pump(const Duration(milliseconds: 64));
+    final held = firstPictureShift(tester);
+    await next.up();
+    await _settle(tester);
+    expect(caught, lessThan(-20));
+    expect(held, closeTo(caught, .001));
+    expect(firstPictureShift(tester), 0);
+    final tabs = tester.widget<PlaceTabs>(find.byType(PlaceTabs));
+    expect(tabs.selected, SettingsPart.theme);
+  });
+
   for (final release in [true, false]) {
     testWidgets('a picture swipe keeps its position on '
         '${release ? 'release' : 'catching the spring'}', (tester) async {
@@ -1168,6 +1515,100 @@ void main() {
       },
     );
   }
+
+  testWidgets('small finger steps always move a Settings card', (tester) async {
+    await _pump(tester, still: false);
+    await _open(tester, SettingsPlace.appearance);
+    final route = tester
+        .widget<SettingsPlacePage>(find.byType(SettingsPlacePage))
+        .route;
+    final finger = await tester.startGesture(const Offset(206, 525));
+    await finger.moveBy(const Offset(0, 52));
+    await tester.pump();
+    final held = route.opening.value;
+    final steps = <double>[];
+    final edge = <double>[];
+    // Half a logical pixel per sample, as on a slow pull at 120 Hz.
+    for (var i = 1; i <= 32; i++) {
+      final previous = route.opening.value;
+      await finger.moveBy(const Offset(0, .5));
+      await tester.pump(const Duration(microseconds: 8333));
+      steps.add(previous - route.opening.value);
+      final start = .12 + (i - 1) / 1000;
+      edge.add(
+        route.backSwipeValue(start) - route.backSwipeValue(start + .001),
+      );
+    }
+    await finger.moveBy(const Offset(0, -16));
+    await tester.pump();
+    final returned = route.opening.value;
+    await finger.cancel();
+    await _settle(tester);
+
+    expect(returned, closeTo(held, .000001));
+    expect(route.opening.value, 1);
+    for (final path in [steps, edge]) {
+      final mean = path.reduce((a, b) => a + b) / path.length;
+      expect(mean, greaterThan(0));
+      expect(path, everyElement(closeTo(mean, mean * .15)));
+    }
+  });
+
+  testWidgets('the first pull moves Settings and a second can catch it', (
+    tester,
+  ) async {
+    await _pump(tester, still: false);
+    await _open(tester, SettingsPlace.appearance);
+    final route = tester
+        .widget<SettingsPlacePage>(find.byType(SettingsPlacePage))
+        .route;
+    const point = Offset(206, 525);
+    final first = await tester.startGesture(point);
+    await first.moveBy(const Offset(0, 52));
+    await tester.pump();
+    final start = route.opening.value;
+    await first.moveBy(const Offset(0, 110));
+    await tester.pump();
+    await first.cancel();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    final returning = route.opening.value;
+    final next = await tester.startGesture(point);
+    await next.moveBy(const Offset(0, 44));
+    await tester.pump();
+    final again = route.opening.value;
+    await next.up();
+    await _settle(tester);
+    expect(start, inExclusiveRange(.5, 1));
+    expect(returning, inExclusiveRange(.5, start));
+    expect(again, inExclusiveRange(returning - .2, returning));
+    expect(route.navigator!.userGestureInProgress, isFalse);
+    expect(route.opening.value, 1);
+  });
+
+  testWidgets('a pull can reverse an opening Settings card', (tester) async {
+    await _pump(tester, still: false);
+    await tester.tap(_tile(SettingsPlace.appearance));
+    await tester.pump();
+    for (var i = 0; i < 9; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final route = tester
+        .widget<SettingsPlacePage>(find.byType(SettingsPlacePage))
+        .route;
+    final rising = route.opening.value;
+    final finger = await tester.startGesture(const Offset(206, 525));
+    await finger.moveBy(const Offset(0, 50));
+    await tester.pump();
+    final pulled = route.opening.value;
+    await finger.moveBy(const Offset(0, 90));
+    await tester.pump();
+    await finger.up();
+    await _settle(tester);
+    expect(rising, inExclusiveRange(.2, .9));
+    expect(pulled, inExclusiveRange(rising - .2, rising));
+    expect(find.byType(SettingsPlacePage), findsNothing);
+  });
 
   for (final action in ['release', 'cancel', 'rotate']) {
     testWidgets('a pull from the top of Settings can $action', (tester) async {
@@ -1422,6 +1863,42 @@ void main() {
       route.letGo(close: true);
       await _settle(tester);
       expect(ground(), 1);
+    });
+  }
+
+  for (final (name, size) in [('phone', _phone), ('tablet', _tablet)]) {
+    testWidgets('a scrolled place on a $name goes back without blurring the '
+        'tiles', (tester) async {
+      await _pump(tester, size: size, still: false, blur: true);
+      await _open(tester, SettingsPlace.appearance);
+      final page = find.byType(SettingsPlacePage);
+      final list = find.descendant(
+        of: page,
+        matching: find.byType(CustomScrollView),
+      );
+      await tester.drag(list, const Offset(0, -400));
+      await _settle(tester);
+      bool frosts() => tester
+          .renderObjectList(
+            find.descendant(
+              of: page,
+              matching: find.byWidgetPredicate(
+                (w) => w is LeafRenderObjectWidget,
+              ),
+            ),
+          )
+          .whereType<RenderTopBarFrost>()
+          .any((frost) => frost.filtering);
+      expect(frosts(), isTrue);
+      final route = tester.widget<SettingsPlacePage>(page).route;
+      for (final (opened, frosted) in [(.8, true), (.5, false), (.1, false)]) {
+        route.holdAt(opened);
+        await tester.pump();
+        expect(frosts(), frosted, reason: '$opened open');
+      }
+      route.letGo(close: false);
+      await _settle(tester);
+      expect(frosts(), isTrue);
     });
   }
 
@@ -2047,6 +2524,39 @@ void main() {
     expect(open.width, greaterThan(from.width));
     expect(tester.takeException(), isNull);
   });
+
+  for (final size in [_phone, const Size(1280, 800)]) {
+    testWidgets('a field stays above the keyboard at ${size.width.round()}', (
+      tester,
+    ) async {
+      final container = await _pump(tester, size: size);
+      await container.read(themeProvider.notifier).setUseDynamicColor(false);
+      await _open(tester, SettingsPlace.appearance);
+      final own = find.byKey(const ValueKey('accent-own'));
+      // Clear of the picture and the tabs, which stay over the rows.
+      await Scrollable.ensureVisible(tester.element(own), alignment: .8);
+      await tester.pump();
+      await _tap(tester, own);
+      final field = find.byType(EditableText);
+      // At the lower edge, where a keyboard would cover it.
+      await Scrollable.ensureVisible(tester.element(field), alignment: 1);
+      await _settle(tester);
+      const keyboard = 320.0;
+      expect(tester.getRect(field).bottom, greaterThan(size.height - keyboard));
+
+      await tester.tap(field);
+      await tester.pump();
+      final text = tester.widget<EditableText>(field).controller;
+      expect(text.selection.textInside(text.text), text.text);
+      for (final height in [80.0, 200.0, keyboard]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: height);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await _settle(tester);
+      expect(tester.getRect(field).bottom, lessThan(size.height - keyboard));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final size in [_phone, _tablet]) {
     testWidgets('Mornye keeps its own list at ${size.width.round()}', (

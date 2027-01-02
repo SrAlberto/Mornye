@@ -14,18 +14,21 @@ import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/song_lyrics_offset_provider.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/material_motion.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/lyrics_parser.dart';
 import 'package:mornye/utils/lyrics_timeline.dart';
 import 'package:mornye/utils/text_direction.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/expressive_icon_button.dart';
+import 'package:mornye/widgets/indexed_extent_sliver.dart';
 import 'package:mornye/widgets/motion/material_motion_route.dart';
 import 'package:mornye/widgets/motion/step_swap.dart';
 import 'package:mornye/widgets/player_lyric_preview.dart'
     show shouldRefreshLyricPreview;
 import 'package:mornye/widgets/song_details/fact_run.dart';
 import 'package:mornye/widgets/song_details/fact_tile.dart';
+import 'package:mornye/widgets/sung_line_index.dart';
 
 /// The words of one song, line by line.
 @immutable
@@ -169,6 +172,39 @@ class _SungLineFollowerState extends ConsumerState<SungLineFollower> {
   }
 }
 
+/// Plays the song of [row] in the app's player, from [at] where given.
+/// [open] starts it where another song is on.
+Future<void> playSongFrom(
+  WidgetRef ref,
+  PlaybackRowKey row, {
+  required Future<void> Function()? open,
+  Duration? at,
+}) async {
+  final playback = mediaItemPlaybackUiProvider(row);
+  final before = ref.read(playback);
+  if (!before.isCurrent) {
+    if (open == null) return;
+    await open();
+    // A missing file or a newer selection can leave a different song on.
+    if (at == null || !ref.context.mounted || !ref.read(playback).isCurrent) {
+      return;
+    }
+  }
+  final player = ref.read(musicPlayerControllerProvider);
+  if (at != null) {
+    final now = songLyricsOffsetKeyOf(ref.read(currentMediaItemProvider).value);
+    final offset = ref.read(lyricsOffsetMsForSongProvider(now));
+    final place = at + Duration(milliseconds: offset);
+    await player.seek(place < Duration.zero ? Duration.zero : place);
+  }
+  if (before.isCurrent && !before.isPlaying && ref.context.mounted) {
+    final now = ref.read(playback);
+    if (now.isCurrent && !now.isPlaying) {
+      await player.togglePlayPause(false);
+    }
+  }
+}
+
 /// How large the lines are drawn, and the room around them.
 @immutable
 class WordsSize {
@@ -183,6 +219,15 @@ class WordsSize {
   final double size;
   final double height;
   final double gap;
+
+  TextStyle _style(BuildContext context) =>
+      SongTextStyles.heading(context).copyWith(
+        fontSize: size,
+        height: height / size,
+        letterSpacing: -0.012 * size,
+      );
+
+  TextStyle get _translation => TextStyle(fontSize: size * 0.68, height: 1.35);
 }
 
 /// The lines of a song under each other, the sung one lit.
@@ -193,6 +238,7 @@ class SongWordsLines extends StatelessWidget {
     required this.sung,
     required this.size,
     this.keys,
+    this.rows,
     this.onLine,
   });
 
@@ -203,44 +249,49 @@ class SongWordsLines extends StatelessWidget {
   /// Finds each line's place, for a view that follows the song.
   final List<GlobalKey>? keys;
 
+  /// A bounded view can ask for just the lines on screen. An expanded
+  /// card in the page's scroll view still needs the whole column.
+  final Widget Function(IndexedWidgetBuilder line)? rows;
+
   /// Plays from a line's time.
   final ValueChanged<LyricLine>? onLine;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final style = SongTextStyles.heading(context).copyWith(
-      fontSize: size.size,
-      height: size.height / size.size,
-      letterSpacing: -0.012 * size.size,
-    );
+    final style = size._style(context);
     final duration =
         lyrics.synced &&
             MaterialMotionScope.allows(context, MaterialMotionTier.mid)
         ? MotionPace.duration(const Duration(milliseconds: 300))
         : Duration.zero;
+    Widget row(BuildContext context, int index) {
+      final line = lyrics.lines[index];
+      if (line.text.isEmpty) return SizedBox(key: keys?[index], height: 16);
+      return _line(
+        line,
+        index,
+        style: style,
+        scheme: scheme,
+        duration: duration,
+      );
+    }
+
     return ValueListenableBuilder(
       valueListenable: sung,
-      builder: (context, now, child) => _SungIndex(
+      builder: (context, now, child) => SungLineIndex(
         identical(now?.lyrics, lyrics) ? now!.index : null,
         child: child!,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (index, line) in lyrics.lines.indexed)
-            if (line.text.isEmpty)
-              SizedBox(key: keys?[index], height: 16)
-            else
-              _line(
-                line,
-                index,
-                style: style,
-                scheme: scheme,
-                duration: duration,
-              ),
-        ],
-      ),
+      child:
+          rows?.call(row) ??
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: List.generate(
+              lyrics.lines.length,
+              (i) => row(context, i),
+            ),
+          ),
     );
   }
 
@@ -256,21 +307,18 @@ class SongWordsLines extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(line.text, textDirection: lyrics.directions[index]),
-        if (translation.isNotEmpty)
-          Text(
-            translation,
-            style: TextStyle(fontSize: size.size * 0.68, height: 1.35),
-          ),
+        if (translation.isNotEmpty) Text(translation, style: size._translation),
       ],
     );
     Widget words = Padding(
       padding: EdgeInsets.symmetric(vertical: size.gap),
       child: Builder(
         builder: (context) {
-          final lit = _SungIndex.of(context, index);
+          final lit = SungLineIndex.of(context, index);
           final colored = style.copyWith(
             color: lit == index
-                ? scheme.primary
+                // Mornye lights words in white or black, as its player does.
+                ? (context.isMornye ? scheme.onSurface : scheme.primary)
                 : scheme.onSurface.withValues(alpha: lit == null ? .92 : .42),
           );
           if (duration == Duration.zero) {
@@ -303,27 +351,6 @@ class SongWordsLines extends StatelessWidget {
     }
     return KeyedSubtree(key: keys?[index], child: words);
   }
-}
-
-/// Playback normally changes two colours. Starting or stopping playback
-/// changes every line between its resting and its dimmed colour.
-class _SungIndex extends InheritedModel<int> {
-  const _SungIndex(this.index, {required super.child});
-
-  final int? index;
-
-  static int? of(BuildContext context, int line) =>
-      InheritedModel.inheritFrom<_SungIndex>(context, aspect: line)?.index;
-
-  @override
-  bool updateShouldNotify(_SungIndex oldWidget) => oldWidget.index != index;
-
-  @override
-  bool updateShouldNotifyDependent(_SungIndex oldWidget, Set<int> lines) =>
-      index == null ||
-      oldWidget.index == null ||
-      lines.contains(index) ||
-      lines.contains(oldWidget.index);
 }
 
 /// [SongWordsLines] in a box that keeps the sung line in sight. Scrolling by
@@ -359,18 +386,16 @@ class FollowingWords extends StatefulWidget {
 class _FollowingWordsState extends State<FollowingWords> {
   static const _hold = Duration(seconds: 3);
 
-  final _scroll = ScrollController();
-  late List<GlobalKey> _keys = _newKeys();
+  final _scroll = ScrollController(keepScrollOffset: false);
+  List<GlobalKey>? _keys;
+  Record? _layout;
+  _WordRows? _rows;
   Timer? _held;
   Future<void>? _glide;
   bool _visible = false;
   bool _still = false;
   bool _placing = false;
   bool _reset = false;
-
-  List<GlobalKey> _newKeys() => [
-    for (final _ in widget.lyrics.lines) GlobalKey(),
-  ];
 
   @override
   void initState() {
@@ -390,13 +415,13 @@ class _FollowingWordsState extends State<FollowingWords> {
 
   // The incoming song's keys are ready only after its lines have been laid
   // out. A change of motion preference can happen in the same frame.
-  void _placeAfterLayout() {
+  void _placeAfterLayout({bool jump = true}) {
     if (_placing) return;
     _placing = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _placing = false;
-      _follow(jump: true);
+      _follow(jump: jump);
     });
   }
 
@@ -409,7 +434,10 @@ class _FollowingWordsState extends State<FollowingWords> {
       _placeAfterLayout();
     }
     if (!identical(oldWidget.lyrics, widget.lyrics)) {
-      _keys = _newKeys();
+      _keys = null;
+      _layout = null;
+      _rows?.dispose();
+      _rows = null;
       _held?.cancel();
       _held = null;
       _reset = true;
@@ -421,13 +449,18 @@ class _FollowingWordsState extends State<FollowingWords> {
   void dispose() {
     widget.sung.removeListener(_follow);
     _held?.cancel();
+    _rows?.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  void _pause() {
+  void _pause({bool scrolling = false}) {
     _glide = null;
     _held?.cancel();
+    if (scrolling) {
+      _held = null;
+      return;
+    }
     _held = Timer(_hold, () {
       _held = null;
       _follow();
@@ -440,6 +473,8 @@ class _FollowingWordsState extends State<FollowingWords> {
         _placing ||
         _held != null ||
         !_scroll.hasClients ||
+        (!_reset &&
+            _scroll.position.userScrollDirection != ScrollDirection.idle) ||
         !_scroll.position.hasContentDimensions) {
       return;
     }
@@ -452,16 +487,38 @@ class _FollowingWordsState extends State<FollowingWords> {
     }
     var to = 0.0;
     if (now.index >= 0) {
-      final line = _keys
-          .elementAtOrNull(now.index)
-          ?.currentContext
-          ?.findRenderObject();
-      final box = context.findRenderObject();
-      if (line is! RenderBox || box is! RenderBox || !line.hasSize) return;
-      to =
-          _scroll.offset +
-          line.localToGlobal(Offset.zero, ancestor: box).dy -
-          (widget.lineTop ?? box.size.height * 0.3);
+      final viewport = _scroll.position.viewportDimension;
+      final focus = widget.lineTop ?? viewport * .3;
+      final rows = _rows;
+      if (rows != null) {
+        if (now.index >= rows.count) return;
+        final padding = widget.padding.resolve(Directionality.of(context));
+        final known = rows._known;
+        to = padding.top + rows.start(now.index) - focus;
+        // Include the part below the target before deciding where the
+        // bottom of the list limits its travel. The last line can wrap.
+        rows.measureThrough(to + viewport - padding.vertical);
+        to = math.min(to, rows.total + padding.vertical - viewport);
+        // A far seek can reach wrapped lines beyond the previous estimate.
+        // Refresh the range before starting the glide rather than clipping it.
+        if (known != rows._known &&
+            to > _scroll.position.maxScrollExtent + .1) {
+          setState(() {});
+          _placeAfterLayout(jump: jump);
+          return;
+        }
+      } else {
+        final line = _keys
+            ?.elementAtOrNull(now.index)
+            ?.currentContext
+            ?.findRenderObject();
+        final box = context.findRenderObject();
+        if (line is! RenderBox || box is! RenderBox || !line.hasSize) return;
+        to =
+            _scroll.offset +
+            line.localToGlobal(Offset.zero, ancestor: box).dy -
+            focus;
+      }
     }
     to = to.clamp(0.0, _scroll.position.maxScrollExtent);
     final close = (to - _scroll.offset).abs() < 0.5;
@@ -495,26 +552,197 @@ class _FollowingWordsState extends State<FollowingWords> {
         : null,
     child: NotificationListener<UserScrollNotification>(
       onNotification: (notification) {
-        if (notification.direction != ScrollDirection.idle) _pause();
+        // Count the reading time from the end of the drag and its fling.
+        if (notification.depth == 0) {
+          _pause(scrolling: notification.direction != ScrollDirection.idle);
+        }
         return false;
       },
       child: ScrollConfiguration(
         behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-        child: SingleChildScrollView(
-          controller: _scroll,
-          physics: widget.scrolls ? null : const NeverScrollableScrollPhysics(),
-          padding: widget.padding,
-          child: SongWordsLines(
-            lyrics: widget.lyrics,
-            sung: widget.sung,
-            size: widget.size,
-            keys: _keys,
-            onLine: widget.onLine,
-          ),
-        ),
+        child: LayoutBuilder(builder: _lines),
       ),
     ),
   );
+
+  Widget _lines(BuildContext context, BoxConstraints constraints) {
+    final lyrics = widget.lyrics;
+    final count = lyrics.lines.length;
+    final physics = widget.scrolls
+        ? null
+        : const NeverScrollableScrollPhysics();
+    // Short cards are cheap to lay out directly. Let Text handle any
+    // platform spacing overrides that change the measured paragraph.
+    if (!constraints.hasBoundedHeight ||
+        lyrics.synced &&
+            (count <= 48 ||
+                MediaQuery.maybeLineHeightScaleFactorOverrideOf(context) !=
+                    null ||
+                MediaQuery.maybeLetterSpacingOverrideOf(context) != null ||
+                MediaQuery.maybeWordSpacingOverrideOf(context) != null)) {
+      if (_rows != null) _placeAfterLayout();
+      _layout = null;
+      _rows?.dispose();
+      _rows = null;
+      return SingleChildScrollView(
+        controller: _scroll,
+        physics: physics,
+        padding: widget.padding,
+        child: SongWordsLines(
+          lyrics: lyrics,
+          sung: widget.sung,
+          size: widget.size,
+          keys: _keys ??= List.generate(count, (_) => GlobalKey()),
+          onLine: widget.onLine,
+        ),
+      );
+    }
+    _keys = null;
+    if (lyrics.synced) _measure(context, constraints.maxWidth);
+    final rows = _rows;
+    return SongWordsLines(
+      lyrics: lyrics,
+      sung: widget.sung,
+      size: widget.size,
+      onLine: widget.onLine,
+      rows: (row) => CustomScrollView(
+        controller: _scroll,
+        physics: physics,
+        semanticChildCount: count,
+        slivers: [
+          SliverPadding(
+            padding: widget.padding,
+            sliver: rows == null
+                ? SliverList.builder(itemCount: count, itemBuilder: row)
+                : IndexedExtentSliver(
+                    sizes: rows,
+                    delegate: SliverChildBuilderDelegate(
+                      row,
+                      childCount: count,
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // A seek can land far beyond the rows on screen. Keep their exact
+  // wrapped heights so the normal glide can go there in one movement.
+  void _measure(BuildContext context, double available) {
+    final direction = Directionality.of(context);
+    final padding = widget.padding.resolve(direction);
+    final width = math.max(0.0, available - padding.horizontal);
+    final size = widget.size;
+    final style = size._style(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    final behavior = DefaultTextHeightBehavior.maybeOf(context);
+    final layout = (
+      width,
+      style.copyWith(color: Colors.transparent),
+      size.gap,
+      scaler,
+      direction,
+      locale,
+      behavior,
+    );
+    if (_layout == layout) return;
+    _layout = layout;
+    final painter = TextPainter(
+      textDirection: direction,
+      textScaler: scaler,
+      locale: locale,
+      textHeightBehavior: behavior,
+    );
+    double measure(String text, TextStyle font, TextDirection reading) {
+      painter
+        ..textDirection = reading
+        ..text = TextSpan(text: text, style: font)
+        ..layout(maxWidth: width);
+      return painter.height;
+    }
+
+    final lyrics = widget.lyrics;
+    final translated = style.merge(size._translation);
+    _rows?.dispose();
+    _rows = _WordRows(
+      count: lyrics.lines.length,
+      estimate:
+          scaler.scale(size.size) * size.height / size.size + 2 * size.gap,
+      dispose: painter.dispose,
+      measure: (index) {
+        final line = lyrics.lines[index];
+        if (line.text.isEmpty) return 16.0;
+        final reading = lyrics.directions[index] ?? direction;
+        var height = measure(line.text, style, reading) + 2 * size.gap;
+        final translation = line.translation?.trim() ?? '';
+        if (translation.isNotEmpty) {
+          height += measure(translation, translated, direction);
+        }
+        return height;
+      },
+    );
+    _placeAfterLayout();
+  }
+}
+
+class _WordRows implements IndexedRowSizes {
+  _WordRows({
+    required this.count,
+    required this.estimate,
+    required this.measure,
+    required this.dispose,
+  });
+
+  final int count;
+  final double estimate;
+  final double Function(int index) measure;
+  final VoidCallback dispose;
+  final _offsets = <double>[0];
+
+  int get _known => _offsets.length - 1;
+
+  void _next() => _offsets.add(_offsets.last + measure(_known));
+
+  // Only the unseen tail is estimated. Every laid-out row and every
+  // playback target has an exact start even with translations and wraps.
+  @override
+  double get total => _offsets.last + (count - _known) * estimate;
+
+  @override
+  double start(int index) {
+    while (_known < index) {
+      _next();
+    }
+    return _offsets[index];
+  }
+
+  @override
+  double? extent(int index) =>
+      index >= count ? null : start(index + 1) - _offsets[index];
+
+  void measureThrough(double offset) {
+    while (_offsets.last < offset && _known < count) {
+      _next();
+    }
+  }
+
+  @override
+  int indexAt(double offset) {
+    measureThrough(offset);
+    var low = 0;
+    var high = _known - 1;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      if (_offsets[middle + 1] < offset) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
 }
 
 /// What stands in for the words of a song without them.

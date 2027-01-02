@@ -6,10 +6,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/lock_player_look.dart';
 import 'package:mornye/models/lock_player_state.dart';
+import 'package:mornye/models/outside_style.dart';
 import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/player_look_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/lock_player_feed.dart';
 import 'package:mornye/widgets/desktop/desktop_idle_page.dart';
+import 'package:mornye/widgets/lock_player/lock_look_page.dart';
 import 'package:mornye/widgets/lock_player/lock_player_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -125,6 +128,42 @@ void main() {
     await pump(tester, size: const Size(360, 200));
     await leave(tester, const Duration(minutes: 5));
     expect(idle, findsNothing);
+  });
+
+  testWidgets('one put together shows, without buttons, until a click', (
+    tester,
+  ) async {
+    await pump(tester);
+    container.read(lockLooksProvider.notifier).choose('bedside');
+    await leave(tester, const Duration(minutes: 3));
+    expect(idle, findsNothing);
+    expect(find.byType(LockLookPage), findsOneWidget);
+    expect(find.byTooltip('Pause'), findsNothing);
+    await tester.tapAt(const Offset(600, 400));
+    await leave(tester, const Duration(seconds: 1));
+    expect(find.byType(LockLookPage), findsNothing);
+    expect(taps, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('its style can be another than the app has', (tester) async {
+    await pump(tester);
+    await leave(tester, const Duration(minutes: 3));
+    bool mornye() => tester.widget<LockPlayerView>(idle).mornye;
+    expect(mornye(), isFalse);
+    container
+        .read(settingsProvider.notifier)
+        .setLockPlayer(
+          const LockPlayerLook(
+            enabled: true,
+            movingCovers: false,
+            design: OutsideStyle.mornye,
+          ),
+        );
+    await leave(tester, const Duration(minutes: 3));
+    expect(mornye(), isTrue);
+    expect(find.bySemanticsLabel('Pause'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('stays away while off', (tester) async {

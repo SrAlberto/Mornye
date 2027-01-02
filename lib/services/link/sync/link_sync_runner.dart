@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/listening_rewind_provider.dart';
-import 'package:mornye/providers/listening_statistics_provider.dart';
 import 'package:mornye/services/link/client/link_client_controller.dart';
 import 'package:mornye/services/link/features/link_computer_permissions.dart';
 import 'package:mornye/services/link/link_client_api.dart';
@@ -52,10 +51,8 @@ final linkHistoryFlushProvider = Provider<Future<void> Function()>(
 );
 
 /// Reloads the statistics screens after peer listening was applied.
-void refreshLinkListeningProviders(Ref ref) {
-  ref.invalidate(listeningSummaryProvider);
-  listeningRewindProviders.forEach(ref.invalidate);
-}
+void refreshLinkListeningProviders(Ref ref) =>
+    listeningRecordProviders.forEach(ref.invalidate);
 
 /// What the phone's sync is doing, for the Link UI.
 class LinkSyncStatus {
@@ -143,6 +140,7 @@ class LinkSyncRunner extends Notifier<LinkSyncStatus> {
   Future<void>? _running;
   _SyncRequest? _pending;
   DateTime? _lastHistory;
+  var _artworkDue = true;
 
   @override
   LinkSyncStatus build() {
@@ -154,14 +152,17 @@ class LinkSyncRunner extends Notifier<LinkSyncStatus> {
       ref,
       () => _client,
       LinkPermission.collections,
-      () => unawaited(_run(_SyncRequest.all)),
+      () => unawaited(syncNow()),
     );
     _attach(client, building: true);
     return LinkSyncStatus(serverId: client?.server.serverId);
   }
 
   /// Syncs collections and history now; completes when done.
-  Future<void> syncNow() => _run(_SyncRequest.all);
+  Future<void> syncNow() {
+    _artworkDue = true;
+    return _run(_SyncRequest.all);
+  }
 
   void _attach(LinkClientApi? client, {bool building = false}) {
     if (identical(client, _client)) return;
@@ -197,7 +198,7 @@ class LinkSyncRunner extends Notifier<LinkSyncStatus> {
     // Changes the host held back while collections were off.
     _regranted = linkOnRegranted(client, const {
       LinkPermission.collections,
-    }, () => unawaited(_run(_SyncRequest.all)));
+    }, () => unawaited(syncNow()));
     unawaited(_loadLastSynced(client));
     if (client.connectionState == LinkConnectionState.connected) {
       // Never change state while building; start after build returns.
@@ -213,7 +214,7 @@ class LinkSyncRunner extends Notifier<LinkSyncStatus> {
       ref.read(linkSyncSettingsProvider).historyPeriod,
       (_) => unawaited(_run(const _SyncRequest(history: true))),
     );
-    unawaited(_run(_SyncRequest.all));
+    unawaited(syncNow());
   }
 
   Future<void> _loadLastSynced(LinkClientApi client) async {
@@ -372,15 +373,21 @@ class LinkSyncRunner extends Notifier<LinkSyncStatus> {
     _checkActive(client);
     if (applied > 0) refreshLinkListeningProviders(ref);
     await ref.read(linkHistoryFlushProvider)();
-    await _push(client, prefs, store, peer);
+    final pushed = await _push(client, prefs, store, peer);
     _checkActive(client);
+    // Looking for missing covers names every song; without new listening the
+    // answer stays the same for the length of a connection.
+    if (applied > 0 || pushed > 0) _artworkDue = true;
+    if (!_artworkDue) return;
     try {
       final changed = await ref
           .read(linkHistoryArtworkProvider)
           .sync(client, checkActive: () => _checkActive(client));
+      _artworkDue = false;
       if (changed > 0 && ref.mounted) refreshLinkListeningProviders(ref);
     } on LinkException catch (error) {
       if (error.code != 'not_found') rethrow;
+      _artworkDue = false;
     }
   }
 

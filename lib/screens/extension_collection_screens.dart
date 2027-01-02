@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/error_card.dart';
 import 'package:mornye/widgets/expressive_button.dart';
@@ -77,7 +78,7 @@ LocalOrNetworkCoverImage? _openingCover(
     localCacheWidth: decoded,
     placeholder: (context) => ColoredBox(
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      child: Center(child: Icon(icon, size: 48)),
+      child: Center(child: Icon(context.adaptiveIcon(icon), size: 48)),
     ),
   );
 }
@@ -357,11 +358,14 @@ class _CircleBack extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: EdgeInsetsDirectional.only(start: detailHeaderEdgeInset(context)),
-    child: HeaderCircleButton(
-      icon: Icons.arrow_back,
-      tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-      onPressed: () => Navigator.pop(context),
+    padding: const EdgeInsetsDirectional.only(start: mornyeBarDiscInset),
+    child: Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: HeaderCircleButton(
+        icon: Icons.arrow_back,
+        tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+        onPressed: () => Navigator.pop(context),
+      ),
     ),
   );
 }
@@ -511,7 +515,7 @@ class _ArtistLoadingScaffold extends StatelessWidget {
                 : ColoredBox(
                     color: colorScheme.surfaceContainerHighest,
                     child: Icon(
-                      Icons.person,
+                      context.adaptiveIcon(Icons.person),
                       size: 80,
                       color: colorScheme.onSurfaceVariant,
                     ),
@@ -554,7 +558,7 @@ class _ArtistLoadingScaffold extends StatelessWidget {
         : Container(
             color: colorScheme.surfaceContainerHighest,
             child: Icon(
-              Icons.person,
+              context.adaptiveIcon(Icons.person),
               size: 80,
               color: colorScheme.onSurfaceVariant,
             ),
@@ -1061,6 +1065,7 @@ class ExtensionArtistScreen extends ConsumerStatefulWidget {
 class _ExtensionArtistScreenState extends ConsumerState<ExtensionArtistScreen>
     with _RouteSettled<ExtensionArtistScreen> {
   List<ArtistAlbum>? _albums;
+  List<ArtistAlbum>? _releases;
   List<Track>? _topTracks;
   String? _headerImageUrl;
   String? _headerVideoUrl;
@@ -1107,6 +1112,11 @@ class _ExtensionArtistScreenState extends ConsumerState<ExtensionArtistScreen>
               .toList() ??
           [];
 
+      final releases = [
+        for (final release in result['releases'] as List<dynamic>? ?? const [])
+          _parseAlbum(release as Map<String, dynamic>),
+      ];
+
       final topTracksList = result['top_tracks'] as List<dynamic>?;
       List<Track>? topTracks;
       if (topTracksList != null && topTracksList.isNotEmpty) {
@@ -1131,6 +1141,7 @@ class _ExtensionArtistScreenState extends ConsumerState<ExtensionArtistScreen>
 
       setState(() {
         _albums = albums;
+        _releases = releases.isEmpty ? null : releases;
         _topTracks = topTracks;
         _headerImageUrl = headerImage;
         _headerVideoUrl = headerVideo;
@@ -1150,6 +1161,7 @@ class _ExtensionArtistScreenState extends ConsumerState<ExtensionArtistScreen>
         if (saved != null && saved.artistId == widget.artistId) {
           _saved = saved;
           _albums = saved.albums;
+          _releases = saved.releases;
           _topTracks = saved.topTracks;
           _headerImageUrl = saved.headerImageUrl;
           _headerLogoUrl = saved.headerLogoUrl;
@@ -1221,7 +1233,7 @@ class _ExtensionArtistScreenState extends ConsumerState<ExtensionArtistScreen>
         albumsNext: _albumsNext,
         monthlyListeners: _monthlyListeners,
         albums: _albums,
-        releases: _saved?.releases,
+        releases: _releases,
         topTracks: _topTracks,
         extensionId: widget.extensionId, // Skip Spotify/Deezer fetch
         savedCopy: _saved != null,

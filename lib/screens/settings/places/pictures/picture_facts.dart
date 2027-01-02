@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart' show Color, ThemeMode;
 import 'package:mornye/models/lock_player_look.dart';
 import 'package:mornye/models/outside_look.dart';
 import 'package:mornye/models/playback_output.dart';
+import 'package:mornye/models/player_look.dart' show PlayerLook;
 import 'package:mornye/models/settings.dart' show StartupTab;
+import 'package:mornye/models/theme_settings.dart' show AccentPalette;
 import 'package:mornye/providers/theme_provider.dart' show DynamicColorSchemes;
 import 'package:mornye/screens/settings/places/pictures/picture_words.dart';
 
@@ -141,6 +143,7 @@ class PictureFacts {
     this.scanning = false,
     this.themeMode = ThemeMode.system,
     this.seed = const Color(0xFF1DB954),
+    this.palette = AccentPalette.calm,
     this.wallpaper,
     this.pureBlack = false,
     this.softLight = false,
@@ -152,7 +155,10 @@ class PictureFacts {
     this.fullScreenCover = true,
     this.coverSize = 1,
     this.coverFade = .45,
+    this.coverWhole = false,
     this.movingBackground = false,
+    this.player,
+    this.playerArt = 0,
     this.playerStaysOpen = false,
     this.equalizer = const [],
     this.speed = 1,
@@ -206,6 +212,8 @@ class PictureFacts {
     this.extensionTab = true,
     this.outside = const OutsideLook(),
     this.lockPlayer = const LockPlayerLook(),
+    this.lockPlayerIsMornye = false,
+    this.lockLook,
     this.backupOn = false,
     this.backupRunning = false,
     this.backupFailed = false,
@@ -231,6 +239,7 @@ class PictureFacts {
   // Appearance.
   final ThemeMode themeMode;
   final Color seed;
+  final AccentPalette palette;
 
   /// The wallpaper's colours while the app follows them.
   final DynamicColorSchemes? wallpaper;
@@ -246,7 +255,17 @@ class PictureFacts {
 
   /// The share of a full screen cover that fades.
   final double coverFade;
+
+  /// Whether a full screen cover keeps its sides.
+  final bool coverWhole;
   final bool movingBackground;
+
+  /// The player in use where it is not the classic one.
+  final PlayerLook? player;
+
+  /// Counts the pictures and textures of [player] and [lockLook] that have
+  /// come in.
+  final int playerArt;
 
   /// A computer's player that stays open at the bottom.
   final bool playerStaysOpen;
@@ -355,6 +374,10 @@ class PictureFacts {
   /// The notifications and widgets.
   final OutsideLook outside;
   final LockPlayerLook lockPlayer;
+  final bool lockPlayerIsMornye;
+
+  /// The lock screen in use where it is not one of the app's own three.
+  final PlayerLook? lockLook;
   final bool backupOn;
   final bool backupRunning;
   final bool backupFailed;
@@ -371,6 +394,7 @@ class PictureFacts {
         scanning: scanning,
         themeMode: themeMode,
         seed: seed,
+        palette: palette,
         wallpaper: wallpaper,
         pureBlack: pureBlack,
         softLight: softLight,
@@ -382,7 +406,10 @@ class PictureFacts {
         fullScreenCover: fullScreenCover,
         coverSize: coverSize,
         coverFade: coverFade,
+        coverWhole: coverWhole,
         movingBackground: movingBackground,
+        player: player,
+        playerArt: playerArt,
         playerStaysOpen: playerStaysOpen,
         equalizer: equalizer,
         speed: speed,
@@ -436,6 +463,8 @@ class PictureFacts {
         extensionTab: extensionTab,
         outside: outside,
         lockPlayer: lockPlayer,
+        lockPlayerIsMornye: lockPlayerIsMornye,
+        lockLook: lockLook,
         backupOn: backupOn,
         backupRunning: backupRunning,
         backupFailed: backupFailed,
@@ -450,6 +479,7 @@ class PictureFacts {
     scanning,
     themeMode,
     seed,
+    palette,
     wallpaper,
     pureBlack,
     softLight,
@@ -461,7 +491,10 @@ class PictureFacts {
     fullScreenCover,
     coverSize,
     coverFade,
+    coverWhole,
     movingBackground,
+    player,
+    playerArt,
     playerStaysOpen,
     speed,
     pitch,
@@ -511,6 +544,8 @@ class PictureFacts {
     extensionTab,
     outside,
     lockPlayer,
+    lockPlayerIsMornye,
+    lockLook,
     backupOn,
     backupRunning,
     backupFailed,

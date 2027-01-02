@@ -19,6 +19,7 @@
 		C0DE5CA90000000000000001 /* CodeScannerPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE5CA90000000000000002 /* CodeScannerPlugin.swift */; };
 		A0D100000000000000000001 /* AudioOutputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D100000000000000000002 /* AudioOutputView.swift */; };
 		A0D100000000000000000003 /* MusicHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D100000000000000000004 /* MusicHaptics.swift */; };
+		A0D100000000000000000005 /* SongPartsLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D100000000000000000006 /* SongPartsLibrary.swift */; };
 		F59500000000000000000011 /* PlayerWidgetState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59500000000000000000001 /* PlayerWidgetState.swift */; };
 		F59500000000000000000012 /* PlayerControlIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59500000000000000000002 /* PlayerControlIntent.swift */; };
 		F59500000000000000000013 /* PlayerWidgetBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59500000000000000000004 /* PlayerWidgetBridge.swift */; };
@@ -37,6 +38,7 @@
 		AC710000000000000000001C /* CoverTone.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC710000000000000000000A /* CoverTone.swift */; };
 		AC710000000000000000001D /* CoverTone.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC710000000000000000000A /* CoverTone.swift */; };
 		AC710000000000000000001E /* CoverPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC710000000000000000000B /* CoverPlayerView.swift */; };
+		AC7100000000000000000020 /* MornyePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC710000000000000000000D /* MornyePlayerView.swift */; };
 		AC710000000000000000001F /* WidgetCovers.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC710000000000000000000C /* WidgetCovers.swift */; };
 		F59500000000000000000014 /* PlayerWidgetState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59500000000000000000001 /* PlayerWidgetState.swift */; };
 		F59500000000000000000015 /* PlayerControlIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59500000000000000000002 /* PlayerControlIntent.swift */; };
@@ -121,6 +123,7 @@
 		C0DE5CA90000000000000002 /* CodeScannerPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeScannerPlugin.swift; sourceTree = "<group>"; };
 		A0D100000000000000000002 /* AudioOutputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutputView.swift; sourceTree = "<group>"; };
 		A0D100000000000000000004 /* MusicHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicHaptics.swift; sourceTree = "<group>"; };
+		A0D100000000000000000006 /* SongPartsLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongPartsLibrary.swift; sourceTree = "<group>"; };
 		F59500000000000000000009 /* PlayerWidget.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = PlayerWidget.xcconfig; sourceTree = "<group>"; };
 		F59500000000000000000001 /* PlayerWidgetState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerWidgetState.swift; sourceTree = "<group>"; };
 		F59500000000000000000002 /* PlayerControlIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerControlIntent.swift; sourceTree = "<group>"; };
@@ -138,6 +141,7 @@
 		AC7100000000000000000009 /* WorkActivities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkActivities.swift; sourceTree = "<group>"; };
 		AC710000000000000000000A /* CoverTone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverTone.swift; sourceTree = "<group>"; };
 		AC710000000000000000000B /* CoverPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverPlayerView.swift; sourceTree = "<group>"; };
+		AC710000000000000000000D /* MornyePlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MornyePlayerView.swift; sourceTree = "<group>"; };
 		AC710000000000000000000C /* WidgetCovers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCovers.swift; sourceTree = "<group>"; };
 		F59500000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F59500000000000000000006 /* PlayerWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PlayerWidget.entitlements; sourceTree = "<group>"; };
@@ -215,6 +219,7 @@
 				AC7100000000000000000008 /* WorkLiveActivity.swift */,
 				AC710000000000000000000A /* CoverTone.swift */,
 				AC710000000000000000000B /* CoverPlayerView.swift */,
+				AC710000000000000000000D /* MornyePlayerView.swift */,
 				F59500000000000000000005 /* Info.plist */,
 				F59500000000000000000006 /* PlayerWidget.entitlements */,
 				F59500000000000000000009 /* PlayerWidget.xcconfig */,
@@ -302,6 +307,7 @@
 				AC710000000000000000000C /* WidgetCovers.swift */,
 				A0D100000000000000000002 /* AudioOutputView.swift */,
 				A0D100000000000000000004 /* MusicHaptics.swift */,
+				A0D100000000000000000006 /* SongPartsLibrary.swift */,
 				C0CE00000000000000000002 /* ConcertCalendarBridge.swift */,
 				C0CA57000000000000000002 /* CastOutputPlugin.swift */,
 				D11A4E000000000000000002 /* LinkHostPlugin.swift */,
@@ -564,7 +570,7 @@
 		F59500000000000000000021 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (F59500000000000000000014 /* PlayerWidgetState.swift in Sources */, F59500000000000000000015 /* PlayerControlIntent.swift in Sources */, F59500000000000000000016 /* PlayerWidget.swift in Sources */, AC7100000000000000000015 /* AppActionIntents.swift in Sources */, AC7100000000000000000016 /* AccessoryPlayerView.swift in Sources */, AC7100000000000000000017 /* PlayerControls.swift in Sources */, AC7100000000000000000019 /* WorkActivityAttributes.swift in Sources */, AC710000000000000000001A /* WorkLiveActivity.swift in Sources */, AC710000000000000000001D /* CoverTone.swift in Sources */, AC710000000000000000001E /* CoverPlayerView.swift in Sources */, );
+			files = (F59500000000000000000014 /* PlayerWidgetState.swift in Sources */, F59500000000000000000015 /* PlayerControlIntent.swift in Sources */, F59500000000000000000016 /* PlayerWidget.swift in Sources */, AC7100000000000000000015 /* AppActionIntents.swift in Sources */, AC7100000000000000000016 /* AccessoryPlayerView.swift in Sources */, AC7100000000000000000017 /* PlayerControls.swift in Sources */, AC7100000000000000000019 /* WorkActivityAttributes.swift in Sources */, AC710000000000000000001A /* WorkLiveActivity.swift in Sources */, AC710000000000000000001D /* CoverTone.swift in Sources */, AC710000000000000000001E /* CoverPlayerView.swift in Sources */, AC7100000000000000000020 /* MornyePlayerView.swift in Sources */, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		331C807D294A63A400263BE5 /* Sources */ = {
@@ -597,6 +603,7 @@
 				AC710000000000000000001F /* WidgetCovers.swift in Sources */,
 				A0D100000000000000000001 /* AudioOutputView.swift in Sources */,
 				A0D100000000000000000003 /* MusicHaptics.swift in Sources */,
+				A0D100000000000000000005 /* SongPartsLibrary.swift in Sources */,
 				C0CE00000000000000000001 /* ConcertCalendarBridge.swift in Sources */,
 				C0CA57000000000000000001 /* CastOutputPlugin.swift in Sources */,
 				D11A4E000000000000000001 /* LinkHostPlugin.swift in Sources */,

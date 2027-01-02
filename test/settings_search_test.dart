@@ -12,6 +12,7 @@ import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/l10n/app_localizations_en.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/screens/settings/about_page.dart';
+import 'package:mornye/screens/settings/playback_settings_page.dart';
 import 'package:mornye/screens/settings/settings_tab.dart';
 import 'package:mornye/services/app_remote_config_service.dart';
 import 'package:mornye/theme/app_theme.dart';
@@ -356,10 +357,12 @@ void main() {
 
     final phone = titles(SettingsSearchCatalog(l10n).playback);
     expect(phone, containsAll([l10n.musicHaptics, l10n.playbackPauseOnMute]));
+    expect(phone, isNot(contains(l10n.playbackPauseOnSleep)));
     debugDesktopPlatformOverride = true;
     final desktop = SettingsSearchCatalog(l10n, mornye: true);
     expect(titles(desktop.playback), isNot(contains(l10n.musicHaptics)));
     expect(titles(desktop.playback), isNot(contains(l10n.playbackPauseOnMute)));
+    expect(titles(desktop.playback), contains(l10n.playbackPauseOnSleep));
     expect(titles(desktop.appearance), contains(l10n.appearanceAmoledDark));
 
     expect(titles(desktop.files), contains(l10n.allFilesAccess));
@@ -367,6 +370,40 @@ void main() {
     final ios = titles(SettingsSearchCatalog(l10n).files);
     debugDefaultTargetPlatformOverride = null;
     expect(ios, isNot(contains(l10n.allFilesAccess)));
+  });
+
+  test('the cover of a player people put together is found in its design', () {
+    final l10n = AppLocalizationsEn();
+    final covers = {
+      l10n.playerCoverStyle,
+      l10n.playerCoverFade,
+      l10n.playerCoverSize,
+      l10n.playerCoverWhole,
+    };
+    Set<String> targets({required bool classic}) => {
+      for (final entry in SettingsSearchCatalog(
+        l10n,
+        classicPlayer: classic,
+        mornye: false,
+      ).playback)
+        if (covers.contains(entry.title)) entry.targetLabel,
+    };
+    expect(targets(classic: true), covers);
+    expect(targets(classic: false), {l10n.playerLookDesign});
+  });
+
+  test('the mixer is found by the row that opens its page', () {
+    final l10n = AppLocalizationsEn();
+    final entry = SettingsSearchCatalog(
+      l10n,
+      songMixer: true,
+    ).playback.singleWhere((entry) => entry.title == l10n.songMixerSetting);
+    expect(entry.targetLabel, l10n.songMixerTitle);
+    expect(entry.matches(SettingsSearchQuery('horizontal sliders')), isTrue);
+    expect(
+      playbackSectionFor(l10n, entry.targetLabel),
+      PlaybackSettingsSection.playerScreen,
+    );
   });
 
   testWidgets(

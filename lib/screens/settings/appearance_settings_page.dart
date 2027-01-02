@@ -1,5 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/material_motion.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
@@ -10,6 +11,7 @@ import 'package:mornye/providers/app_icon_provider.dart';
 import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/screens/settings/accent_color_setting.dart';
 import 'package:mornye/screens/settings/home_layout_page.dart';
 import 'package:mornye/screens/settings/selection_buttons_page.dart';
 import 'package:mornye/models/theme_settings.dart';
@@ -17,7 +19,6 @@ import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_icon_setting.dart';
 import 'package:mornye/widgets/app_slider.dart';
-import 'package:mornye/widgets/expressive_pressable.dart' show PhonePressGive;
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/android_tv.dart';
@@ -39,7 +40,6 @@ import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/beta_badge.dart';
 import 'package:mornye/widgets/custom_font_setting.dart';
 import 'package:mornye/widgets/desktop/desktop_window_controls.dart';
-import 'package:mornye/widgets/tv_navigation.dart';
 
 part 'appearance_settings_page_widgets.dart';
 
@@ -71,6 +71,7 @@ AppearanceSettingsSection? appearanceSectionFor(
     l10n.appearanceCoverSearch: layout,
     l10n.appearanceUseSystemFont: textAndMotion,
     l10n.appearanceCustomFont: textAndMotion,
+    l10n.appearanceAnimations: textAndMotion,
     l10n.appearanceHeroAnimations: textAndMotion,
     l10n.appearanceAnimationSpeed: textAndMotion,
     l10n.appearancePerformanceMode: textAndMotion,
@@ -131,6 +132,19 @@ class AppearanceSettingsPage extends ConsumerWidget {
         value: themeSettings.useSystemFont,
         onChanged: ref.read(themeProvider.notifier).setUseSystemFont,
       ),
+      if (!isAndroidTv) ...[
+        const SettingsCustomRow(child: _AnimationChoiceRow()),
+        if (ref.watch(
+          settingsProvider.select(
+            (s) => s.animationChoice == AnimationChoice.custom,
+          ),
+        ))
+          for (final area
+              in themeSettings.style == AppThemeStyle.mornye
+                  ? MotionArea.mornye
+                  : MotionArea.values)
+            _MotionAreaSetting(area),
+      ],
       SettingsSwitchItem(
         icon: Icons.animation,
         title: context.l10n.appearanceHeroAnimations,
@@ -139,7 +153,7 @@ class AppearanceSettingsPage extends ConsumerWidget {
         onChanged: (value) =>
             ref.read(settingsProvider.notifier).setHeroAnimationsEnabled(value),
       ),
-      const _AnimationSpeedSlider(),
+      const SettingsCustomRow(child: _AnimationSpeedSlider()),
       if (ref.watch(frameBoostSupportedProvider))
         const _PerformanceModeSetting(),
       const CustomFontSetting(),
@@ -180,7 +194,7 @@ class AppearanceSettingsPage extends ConsumerWidget {
                   // Settings row.
                   SettingsItem(
                     title: style == AppThemeStyle.mornye
-                        ? 'Mornye'
+                        ? 'Cupertino'
                         : 'Material',
                     titleTrailing: style == AppThemeStyle.mornye
                         ? const BetaBadge()
@@ -220,11 +234,15 @@ class AppearanceSettingsPage extends ConsumerWidget {
               ...settingsSectionSlivers(
                 title: context.l10n.sectionColor,
                 children: [
-                  _MornyeAccentPicker(
-                    selected: themeSettings.mornyeAccent,
-                    onChanged: ref.read(themeProvider.notifier).setMornyeAccent,
+                  SettingsCustomRow(
+                    child: _MornyeAccentPicker(
+                      selected: themeSettings.mornyeAccent,
+                      onChanged: ref
+                          .read(themeProvider.notifier)
+                          .setMornyeAccent,
+                    ),
                   ),
-                  const _MornyeGlassClaritySlider(),
+                  const SettingsCustomRow(child: _MornyeGlassClaritySlider()),
                   if (usesMornyePhoneGlassSettings)
                     SettingsSwitchItem(
                       key: const ValueKey('mornye-full-liquid-glass'),
@@ -249,37 +267,10 @@ class AppearanceSettingsPage extends ConsumerWidget {
                 ],
               )
             else ...[
-              ...settingsSectionSlivers(
-                title: context.l10n.sectionColor,
-                children: [
-                  SettingsSwitchItem(
-                    icon: Icons.wallpaper,
-                    title: context.l10n.appearanceDynamicColor,
-                    subtitle: context.l10n.appearanceDynamicColorSubtitle,
-                    value: themeSettings.useDynamicColor,
-                    onChanged: (value) => ref
-                        .read(themeProvider.notifier)
-                        .setUseDynamicColor(value),
-                    showDivider: false,
-                  ),
-                ],
+              SliverToBoxAdapter(
+                child: SettingsSectionHeader(title: context.l10n.sectionColor),
               ),
-              if (!themeSettings.useDynamicColor)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      16 + wideListInset(context),
-                      12,
-                      16 + wideListInset(context),
-                      0,
-                    ),
-                    child: _ColorPalettePicker(
-                      currentColor: themeSettings.seedColorValue,
-                      onColorSelected: (color) =>
-                          ref.read(themeProvider.notifier).setSeedColor(color),
-                    ),
-                  ),
-                ),
+              const SliverToBoxAdapter(child: AccentColorSetting()),
             ],
 
             const SliverToBoxAdapter(child: AppIconSetting()),
@@ -344,7 +335,7 @@ class AppearanceSettingsPage extends ConsumerWidget {
               title: context.l10n.sectionLayout,
               connected: true,
               children: [
-                const _InterfaceSizeSlider(),
+                const SettingsCustomRow(child: _InterfaceSizeSlider()),
                 // A desktop window has no status bar.
                 if (!isDesktopPlatform)
                   SettingsSwitchItem(
@@ -357,11 +348,13 @@ class AppearanceSettingsPage extends ConsumerWidget {
                         .read(settingsProvider.notifier)
                         .setHideStatusBar,
                   ),
-                _HistoryViewSelector(
-                  currentMode: settings.historyViewMode,
-                  onChanged: (mode) => ref
-                      .read(settingsProvider.notifier)
-                      .setHistoryViewMode(mode),
+                SettingsCustomRow(
+                  child: _HistoryViewSelector(
+                    currentMode: settings.historyViewMode,
+                    onChanged: (mode) => ref
+                        .read(settingsProvider.notifier)
+                        .setHistoryViewMode(mode),
+                  ),
                 ),
                 // Only Mornye on a computer has the striped Songs table.
                 if (isDesktopPlatform && context.isMornye)
@@ -484,7 +477,7 @@ class _AppearancePhonePageState extends ConsumerState<_AppearancePhonePage> {
           children: [
             for (final style in AppThemeStyle.values)
               SettingsItem(
-                title: style == AppThemeStyle.mornye ? 'Mornye' : 'Material',
+                title: style == AppThemeStyle.mornye ? 'Cupertino' : 'Material',
                 titleTrailing: style == AppThemeStyle.mornye
                     ? const BetaBadge()
                     : null,
@@ -531,29 +524,7 @@ class _AppearancePhonePageState extends ConsumerState<_AppearancePhonePage> {
         ),
       ),
       _header(l10n.sectionColor),
-      _box(
-        SettingsRevealGroup(
-          children: [
-            SettingsSwitchItem(
-              icon: Icons.wallpaper,
-              title: l10n.appearanceDynamicColor,
-              subtitle: l10n.appearanceDynamicColorSubtitle,
-              value: theme.useDynamicColor,
-              onChanged: themes.setUseDynamicColor,
-            ),
-            SettingsReveal(
-              visible: !theme.useDynamicColor,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: _ColorPalettePicker(
-                  currentColor: theme.seedColorValue,
-                  onColorSelected: themes.setSeedColor,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+      _box(const AccentColorSetting()),
       _box(const AppIconSetting()),
       _header(l10n.sectionLanguage),
       _box(
@@ -760,6 +731,20 @@ class _AppearancePhonePageState extends ConsumerState<_AppearancePhonePage> {
       _box(
         SettingsRevealGroup(
           children: [
+            SettingsRowLabel(
+              label: l10n.appearanceAnimations,
+              child: const _AnimationChoiceRow(),
+            ),
+            for (final area in MotionArea.values)
+              SettingsReveal(
+                label: _motionAreaTitle(l10n, area),
+                visible: ref.watch(
+                  settingsProvider.select(
+                    (s) => s.animationChoice == AnimationChoice.custom,
+                  ),
+                ),
+                child: _MotionAreaSetting(area),
+              ),
             SettingsSwitchItem(
               icon: Icons.animation,
               title: l10n.appearanceHeroAnimations,

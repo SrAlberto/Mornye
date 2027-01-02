@@ -10,6 +10,7 @@ import 'package:mornye/services/cast_output.dart';
 import 'package:mornye/services/local_network_access.dart';
 import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
@@ -47,9 +48,14 @@ class AudioOutputButton extends StatefulWidget {
     this.onPickerChanged,
     this.output,
     this.linkDevices = false,
+    this.builder,
   });
 
   final Color? color;
+
+  /// Draws the button in a shape of its own, such as a player's own look.
+  final Widget Function(Widget icon, String tooltip, VoidCallback open)?
+  builder;
 
   /// Also leads to a paired computer: the sheet lists its Devices row and
   /// the button shows the computer while it plays, for a player without a
@@ -319,9 +325,9 @@ class _AudioOutputButtonState extends State<AudioOutputButton> {
   /// [computer] while the paired computer plays in this phone's place.
   Widget _iconButton(BuildContext context, {bool computer = false}) {
     Widget icon = computer
-        ? const Icon(Icons.computer)
+        ? Icon(context.adaptiveIcon(Icons.computer))
         : _output.connected
-        ? const Icon(Icons.cast_connected)
+        ? Icon(context.adaptiveIcon(Icons.cast_connected))
         : systemOutputGlyph(context);
     if (materialRefreshedLayout(context)) {
       // Material eases from one output's glyph to the next.
@@ -338,6 +344,9 @@ class _AudioOutputButtonState extends State<AudioOutputButton> {
           child: symbolIconWidget(icon),
         ),
       );
+    }
+    if (widget.builder case final builder?) {
+      return builder(icon, context.l10n.nowPlayingAudioOutput, _showPicker);
     }
     if (widget.backgroundColor case final background?) {
       return ExpressiveIconButton(

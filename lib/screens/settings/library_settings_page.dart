@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_switch.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart' show DateFormat;
+import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 import 'package:mornye/controllers/library_re_enrich_all.dart';
 import 'package:mornye/controllers/track_redownload.dart';
 import 'package:mornye/models/library_database_models.dart';
@@ -18,10 +18,12 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/download_history_provider.dart';
 import 'package:mornye/providers/library_album_artwork_provider.dart';
+import 'package:mornye/providers/library_counts_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/link/link_source_names.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/nav_bar_inset.dart';
 import 'package:mornye/widgets/add_library_folder.dart';
 import 'package:mornye/widgets/duplicate_review_sheet.dart';
@@ -447,9 +449,20 @@ class _LibrarySettingsPageState extends ConsumerState<LibrarySettingsPage> {
   Widget _hero() => Consumer(
     builder: (context, ref, _) {
       final libraryState = ref.watch(localLibraryProvider);
+      final total = libraryState.isScanning
+          ? null
+          : ref.watch(
+              libraryCountsProvider(
+                LibraryCountsRequest.all(
+                  localLibraryEnabled: settings.localLibraryEnabled,
+                ),
+              ).select((counts) => counts.value?.allTrackCount),
+            );
       return _LibraryHeroCard(
-        itemCount: libraryState.totalCount,
-        excludedDownloadedCount: libraryState.excludedDownloadedCount,
+        itemCount: total ?? libraryState.totalCount,
+        countSource: total == null
+            ? context.l10n.libraryFilterLocal
+            : context.l10n.librarySourceAll,
         isScanning: libraryState.isScanning,
         scanIsFinalizing: libraryState.scanIsFinalizing,
         scanIsPaused: libraryState.scanIsPaused,
@@ -614,7 +627,9 @@ class _LibrarySettingsPageState extends ConsumerState<LibrarySettingsPage> {
       SettingsSectionHeader(title: context.l10n.libraryActions),
       SettingsRevealSlot(
         child: ref.watch(localLibraryProvider.select((s) => s.scanWasCancelled))
-            ? _scanCancelledBanner()
+            ? context.isMornye && !isDesktopPlatform
+                  ? _scanCancelledNote()
+                  : _scanCancelledBanner()
             : null,
       ),
       Consumer(
@@ -757,8 +772,17 @@ class _LibrarySettingsPageState extends ConsumerState<LibrarySettingsPage> {
           );
         }),
       );
+      LibraryFolderCounts? counts;
+      if (settings.localLibraryEnabled &&
+          source.enabled &&
+          source.available &&
+          !scan.active) {
+        final folder = (id: source.id, path: source.path);
+        counts = ref.watch(libraryFolderCountsProvider(folder)).value;
+      }
       return _LibrarySourceSettingsItem(
         source: source,
+        counts: counts,
         link:
             linkSourceName(ref.watch(linkSourceNamesProvider), source.path) !=
             null,
@@ -832,6 +856,18 @@ class _LibrarySettingsPageState extends ConsumerState<LibrarySettingsPage> {
       enabled: settings.localLibraryEnabled,
       onSelected: ref.read(settingsProvider.notifier).setLocalLibraryAutoScan,
       showDivider: false,
+    ),
+  );
+
+  Widget _scanCancelledNote() => SettingsInfoCard(
+    tone: SettingsInfoTone.warning,
+    icon: Icons.warning_amber_outlined,
+    title: context.l10n.libraryScanCancelled,
+    message: context.l10n.libraryScanCancelledSubtitle,
+    action: ExpressiveButton(
+      text: true,
+      onPressed: _startScan,
+      child: Text(context.l10n.dialogRetry),
     ),
   );
 

@@ -24,6 +24,7 @@ class MornyeSegmentedControl extends ConsumerWidget {
     required this.onChanged,
     this.samplesBackdrop = true,
     this.compact = false,
+    this.shrinksLabels = false,
   });
 
   final List<String> labels;
@@ -35,6 +36,9 @@ class MornyeSegmentedControl extends ConsumerWidget {
 
   /// A pointer-sized control for a desktop toolbar, 36 tall.
   final bool compact;
+
+  /// Makes labels wider than their segment smaller instead of cutting them.
+  final bool shrinksLabels;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -79,17 +83,22 @@ class MornyeSegmentedControl extends ConsumerWidget {
               selectedIndex: selectedIndex,
               onChanged: onChanged,
               padding: EdgeInsets.all(compact ? 3 : 4),
-              itemBuilder: (context, index, selected) => Center(
-                child: Text(
+              itemBuilder: (context, index, selected) {
+                final label = Text(
                   labels[index],
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  overflow: shrinksLabels ? null : TextOverflow.ellipsis,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurface,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   ),
-                ),
-              ),
+                );
+                if (!shrinksLabels) return Center(child: label);
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                  child: FittedBox(fit: BoxFit.scaleDown, child: label),
+                );
+              },
             ),
           ),
         ),
@@ -757,6 +766,8 @@ class MornyeTabBar extends ConsumerWidget {
     this.hiddenIconIndices = const {},
     this.contentOpacity = const AlwaysStoppedAnimation(1),
     this.fold = const AlwaysStoppedAnimation(0),
+    this.split = const AlwaysStoppedAnimation(0),
+    this.splitWidth = 0,
   });
 
   /// Side of the circle the glass folds into.
@@ -776,6 +787,11 @@ class MornyeTabBar extends ConsumerWidget {
   /// [foldedSize]. It may overshoot, which makes the shape wobble as it lands.
   final Animation<double> fold;
 
+  /// How far the glass has given [splitWidth] at its end to a control of its
+  /// own beside it.
+  final Animation<double> split;
+  final double splitWidth;
+
   /// The floating layout also supplies the coordinates for collapsing icons.
   static bool usesLiquidGlass(
     BuildContext context, {
@@ -791,13 +807,17 @@ class MornyeTabBar extends ConsumerWidget {
 
   Widget _capsule(double progress) => LayoutBuilder(
     builder: (context, constraints) => AnimatedBuilder(
-      animation: fold,
+      animation: Listenable.merge([fold, split]),
       builder: (context, _) {
         final amount = fold.value;
         return Align(
           alignment: AlignmentDirectional.bottomStart,
           child: SizedBox(
-            width: lerpDouble(constraints.maxWidth, foldedSize, amount),
+            width: lerpDouble(
+              constraints.maxWidth - splitWidth * split.value,
+              foldedSize,
+              amount,
+            ),
             height: lerpDouble(constraints.maxHeight, foldedSize, amount),
             child: MornyeGlass.navigation(
               blurEnabled: blurEnabled,

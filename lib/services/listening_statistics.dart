@@ -3,8 +3,11 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:mornye/services/cover_store.dart';
 import 'package:mornye/services/link/sync/link_history_sync_schema.dart';
+import 'package:mornye/services/listening_cover_store.dart';
 import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 import 'package:mornye/utils/artist_utils.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/library_artist_name.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/string_utils.dart';
 import 'package:sqflite/sqflite.dart';
@@ -23,6 +26,7 @@ class ListeningTrack {
     required this.artist,
     required this.album,
     this.artwork,
+    this.displayedArtwork,
   });
 
   /// The track of a `listening` row, with [fallbackArtwork] when the row has
@@ -49,6 +53,9 @@ class ListeningTrack {
   final String artist;
   final String album;
   final String? artwork;
+
+  /// A temporary cover visible to the player. Never written or synced.
+  final Uri? displayedArtwork;
 }
 
 class ListeningTotal {
@@ -141,7 +148,8 @@ class ListeningDelta {
   ListeningDelta(this.day, this.track, this.milliseconds, this.plays);
 
   final String day;
-  final ListeningTrack track;
+  ListeningTrack track;
+  Future<String?>? _thumbnail;
   int milliseconds;
   int plays;
 }
@@ -153,11 +161,23 @@ class ListeningRecorder {
     required this.write,
     required this.elapsed,
     required this.now,
+    this.covers,
+    this.longestGap,
   });
 
   final Future<void> Function(List<ListeningDelta>) write;
   final Duration Function() elapsed;
   final DateTime Function() now;
+  final ListeningCoverStore? covers;
+
+  /// The player calls [flush] every 10 seconds, so with a longer gap than
+  /// this the computer slept with the song still playing, and none of the
+  /// gap counts. Windows runs [elapsed] on through sleep and hibernation.
+  final Duration? longestGap;
+
+  (String, String?, Uri?)? _coverFor;
+  Future<String?>? _thumbnail;
+  bool _retryCover = false;
   final Map<(String, String), ListeningDelta> _pending = {};
   Future<void> _writeTail = Future<void>.value();
   int _writing = 0;
@@ -183,11 +203,51 @@ class ListeningRecorder {
     if (_track?.key != track?.key || ended) {
       _sessionMilliseconds = 0;
       _counted = false;
+      _coverFor = null;
+      _thumbnail = null;
     }
     _track = track;
     _playing = playing && !ended;
     _lastElapsed = elapsed();
     _lastDate = now();
+    if (track != null && _enabled && !_clearing) {
+      // Artwork can arrive after the first playback event, even as a
+      // track is paused. Refresh an already buffered row without counting
+      // the same listening time twice.
+      final pending = _pending[(listeningDay(_lastDate!), track.key)];
+      if (_playing || pending != null) _remember(track, pending);
+    }
+  }
+
+  void _remember(ListeningTrack track, ListeningDelta? pending) {
+    if (track.artwork == null && track.displayedArtwork == null) return;
+    if (pending != null &&
+        (track.artwork != null || pending.track.artwork == null)) {
+      pending.track = track;
+    }
+    if (covers == null) return;
+    final key = (track.key, track.artwork, track.displayedArtwork);
+    final first = _coverFor != key;
+    if (first || _retryCover) {
+      _coverFor = key;
+      _retryCover = false;
+      _thumbnail = covers!
+          .keep(track.artwork, track.displayedArtwork?.toString())
+          .then((name) {
+            // A network image may still be entering the normal cover cache.
+            // Check once more on a later playback event, without a new fetch.
+            if (first && name == null && _coverFor == key) _retryCover = true;
+            return name;
+          });
+    }
+    final thumbnail = _thumbnail;
+    if (pending != null && thumbnail != null) {
+      final earlier = pending._thumbnail;
+      pending._thumbnail = earlier == null
+          ? thumbnail
+          : thumbnail.then((name) async => name ?? await earlier);
+      _thumbnail = null;
+    }
   }
 
   void setEnabled(bool enabled) {
@@ -213,7 +273,8 @@ class ListeningRecorder {
       return;
     }
     var time = (end - previous).inMilliseconds;
-    if (time <= 0) return;
+    final longest = longestGap;
+    if (time <= 0 || longest != null && end - previous > longest) return;
     // Keep a midnight boundary in the correct day without letting wall-clock
     // adjustments manufacture extra listening time.
     var cursor = startDate ?? date;
@@ -226,6 +287,7 @@ class ListeningRecorder {
         day,
         track.key,
       ), () => ListeningDelta(day, track, 0, 0));
+      _remember(track, delta);
       delta.milliseconds += chunk;
       _sessionMilliseconds += chunk;
       if (!_counted && _sessionMilliseconds >= 30000) {
@@ -257,6 +319,7 @@ class ListeningRecorder {
           } else {
             existing.milliseconds += delta.milliseconds;
             existing.plays += delta.plays;
+            existing._thumbnail ??= delta._thumbnail;
           }
         }
         _log.w('Could not persist listening statistics: $error');
@@ -271,6 +334,8 @@ class ListeningRecorder {
     if (_clearing) return;
     _clearing = true;
     _pending.clear();
+    _coverFor = null;
+    _thumbnail = null;
     final operation = _writeTail.then((_) => clearStore());
     _writeTail = operation.catchError((Object error) {
       _log.w('Could not clear listening statistics: $error');
@@ -326,10 +391,18 @@ class ListeningStatisticsStore {
 
   static Future<void> _onOpen(Database db) => _ensureIndexes(db);
 
-  static Future<void> _ensureIndexes(Database db) => db.execute(
-    'CREATE INDEX IF NOT EXISTS idx_listening_album '
-    'ON listening(album COLLATE NOCASE, track_key)',
-  );
+  static Future<void> _ensureIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_listening_album '
+      'ON listening(album COLLATE NOCASE, track_key)',
+    );
+    // Local cache only. Keep the full resolution reference in listening
+    // and keep private filenames out of backups and Link counters.
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS listening_thumbnails ('
+      'track_key TEXT PRIMARY KEY, name TEXT NOT NULL)',
+    );
+  }
 
   static Future<void> _upgrade(Database db, int oldVersion, int _) async {
     if (oldVersion < 2) await createLinkHistorySyncSchema(db);
@@ -380,10 +453,49 @@ class ListeningStatisticsStore {
   Future<Map<String, int>> loadAlbumPlays(String album) async =>
       readAlbumPlays(await _open(), album);
 
+  Future<ArtistPlays> loadArtistPlays(String artist) async =>
+      readArtistPlays(await _open(), artist);
+
   Future<T> read<T>(Future<T> Function(DatabaseExecutor db) query) async =>
       query(await _open());
 
-  Future<void> clear() async => (await _open()).delete('listening');
+  /// Link can play directly from a paired Library without indexing that
+  /// Library here. Only reuse sources this device itself has played. A key
+  /// received through history sync belongs to the sending device.
+  Future<Set<String>> locallyPlayedKeys(Iterable<String> keys) async {
+    final wanted = keys.toSet();
+    final own = <String>{};
+    if (wanted.isEmpty) return own;
+    final db = await _open();
+    const limit = 400;
+    for (var i = 0; i < wanted.length; i += limit) {
+      final chunk = wanted.skip(i).take(limit).toList();
+      final rows = await db.rawQuery(
+        'SELECT DISTINCT track_key FROM $listeningSyncTable '
+        'WHERE origin = (SELECT device_id FROM $listeningSyncStateTable WHERE id = 1) '
+        'AND track_key IN (${List.filled(chunk.length, '?').join(',')}) '
+        'AND (milliseconds > 0 OR plays > 0)',
+        chunk,
+      );
+      own.addAll(rows.map((row) => row['track_key']! as String));
+    }
+    return own;
+  }
+
+  Future<void> removeSong(String key, DateTime start, DateTime end) async =>
+      deleteListeningSong(await _open(), key, start, end);
+
+  Future<void> clear() async {
+    await (await _open()).transaction((txn) async {
+      await txn.delete('listening');
+      await txn.delete('listening_thumbnails');
+    });
+    try {
+      await ListeningCoverStore.instance.clear();
+    } on Object {
+      _log.w('Could not clear listening thumbnails');
+    }
+  }
 
   /// The totals and every author's synced totals by table, for a backup.
   Future<Map<String, List<Map<String, Object?>>>> backupTables() async =>
@@ -394,6 +506,19 @@ class ListeningStatisticsStore {
     Map<String, List<Map<String, Object?>>> tables,
   ) async => restoreListeningBackup(await _open(), tables);
 }
+
+/// Deletes what was heard of the song [key] from [start] up to [end]. The
+/// synced totals stay, so a paired device does not bring it back.
+Future<void> deleteListeningSong(
+  DatabaseExecutor db,
+  String key,
+  DateTime start,
+  DateTime end,
+) => db.delete(
+  'listening',
+  where: 'track_key = ? AND day >= ? AND day < ?',
+  whereArgs: [key, listeningDay(start), listeningDay(end)],
+);
 
 const _backupTables = ['listening', listeningSyncTable];
 
@@ -422,6 +547,10 @@ Future<void> restoreListeningBackup(
       tables[table] ?? const [],
     );
   }
+  await transaction.delete(
+    'listening_thumbnails',
+    where: 'track_key NOT IN (SELECT track_key FROM listening)',
+  );
   await transaction.rawUpdate(
     'UPDATE $listeningSyncStateTable SET applying = 0, '
     'seq = MAX(seq, COALESCE((SELECT MAX(seq) FROM $listeningSyncTable), 0)) '
@@ -429,7 +558,12 @@ Future<void> restoreListeningBackup(
   );
 });
 
-/// Adds [deltas] to the per-day totals in one transaction.
+/// How long a write of listening time waits for its small covers.
+const _thumbnailPatience = Duration(seconds: 2);
+
+/// Adds [deltas] to the per-day totals in one transaction, then the names of
+/// their covers. On iOS a cover cannot be drawn before the app is in front
+/// again, so a late one is stored when it comes.
 Future<void> writeListeningDeltas(
   Database db,
   List<ListeningDelta> deltas,
@@ -476,6 +610,35 @@ Future<void> writeListeningDeltas(
     }
     await batch.commit(noResult: true);
   });
+  final covers = [
+    for (final delta in deltas)
+      if (delta._thumbnail case final pending?)
+        _writeThumbnail(db, delta.track.key, pending),
+  ];
+  if (covers.isEmpty) return;
+  await Future.wait(
+    covers,
+  ).timeout(_thumbnailPatience, onTimeout: () => const []);
+}
+
+/// The time is already stored: a cover that fails must not count it twice.
+Future<void> _writeThumbnail(
+  Database db,
+  String trackKey,
+  Future<String?> pending,
+) async {
+  try {
+    final name = await pending;
+    if (name == null) return;
+    // The history may have been cleared since.
+    await db.rawInsert(
+      'INSERT OR REPLACE INTO listening_thumbnails (track_key, name) '
+      'SELECT ?, ? WHERE EXISTS (SELECT 1 FROM listening WHERE track_key = ?)',
+      [trackKey, name, trackKey],
+    );
+  } catch (error) {
+    _log.w('Could not keep a cover for the statistics: $error');
+  }
 }
 
 /// Builds one row per song in the date range, ordered by listening time unless
@@ -606,9 +769,44 @@ Future<Map<String, int>> readAlbumPlays(
   return {for (final row in rows) row['title'] as String: row['plays'] as int};
 }
 
+/// Plays by title and album, both trimmed and in lower case.
+typedef ArtistPlays = Map<(String title, String album), int>;
+
+/// Plays of each song that credits [artist], whose spelling and case may
+/// differ between tags and catalogs.
+Future<ArtistPlays> readArtistPlays(DatabaseExecutor db, String artist) async {
+  final key = libraryArtistKey(artist);
+  if (key.isEmpty) return const {};
+  final labels = [
+    for (final row in await db.rawQuery(
+      'SELECT DISTINCT artist FROM listening WHERE plays > 0',
+    ))
+      if (row['artist'] case final String label
+          when libraryArtistCredits(null, label).containsKey(key))
+        label,
+  ];
+  if (labels.isEmpty) return const {};
+  final rows = await db.rawQuery('''
+    SELECT title, album, SUM(plays) AS plays FROM listening
+    WHERE plays > 0 AND artist IN (${sqlite.sqlTextList(labels)})
+    GROUP BY title, album
+    ''');
+  final plays = <(String, String), int>{};
+  for (final row in rows) {
+    final song = (
+      (row['title'] as String).trim().toLowerCase(),
+      (row['album'] as String).trim().toLowerCase(),
+    );
+    plays[song] = (plays[song] ?? 0) + (row['plays'] as int);
+  }
+  return plays;
+}
+
 final _listeningClock = Stopwatch()..start();
 final listeningRecorder = ListeningRecorder(
   write: ListeningStatisticsStore.instance.add,
+  covers: ListeningCoverStore.instance,
   elapsed: () => _listeningClock.elapsed,
   now: DateTime.now,
+  longestGap: isDesktopPlatform ? const Duration(minutes: 1) : null,
 );

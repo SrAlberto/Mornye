@@ -29,11 +29,13 @@ import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_sliver_header.dart';
 import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/motion/grown_page_route.dart';
+import 'package:mornye/widgets/motion/material_motion_route.dart';
 import 'package:mornye/widgets/profile_avatar.dart';
 import 'package:mornye/widgets/repainting_slide_transition.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/sliver_layout_info_builder.dart';
 import 'package:mornye/widgets/theme_reveal.dart';
+import 'package:mornye/widgets/transition_tap_guard.dart';
 
 /// The first page of Settings in the refreshed Material look: a tile for each
 /// place, with a picture of how it is set now.
@@ -103,6 +105,12 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
   /// How far it has taken the page, for what leaves with the tiles.
   final _taken = ProxyAnimation(kAlwaysDismissedAnimation);
 
+  // A reversing route already lets taps reach the page below. Wait until
+  // its controls have left, including for a press held through that point.
+  late final _revealed = ControlFade(
+    _taken.drive(const OpeningRamp(SettingsPlaceRoute.coveredAt, 0)),
+  );
+
   late final _titleOpacity = _TileOpacity(
     kAlwaysCompleteAnimation,
     _taken,
@@ -153,7 +161,11 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_entrance.isCompleted &&
-        !MaterialMotionScope.allows(context, MaterialMotionTier.mid)) {
+        !MaterialMotionScope.allows(
+          context,
+          MaterialMotionTier.mid,
+          MotionArea.pages,
+        )) {
       _entrance.value = 1;
     }
     ShellNavigationService.registerPageSearch(owner: this, open: _pageSearch);
@@ -170,6 +182,7 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
     HardwareKeyboard.instance.removeHandler(_onKey);
     _measuring?.cancel();
     _entrance.dispose();
+    _revealed.dispose();
     _taken.parent = null;
     _opened.dispose();
     _built.dispose();
@@ -187,7 +200,9 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
 
   /// Whether this page is the one in front.
   bool get _inFront =>
-      _ticking && (ModalRoute.of(_inside.currentContext!)?.isCurrent ?? false);
+      _revealed.value &&
+      _ticking &&
+      (ModalRoute.of(_inside.currentContext!)?.isCurrent ?? false);
 
   bool _pageSearch() {
     if (!_ticking) return false;
@@ -264,16 +279,28 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
     return top < list.viewportDimension && top + box.size.height > 0;
   }
 
-  void _open(SettingsPlace place, {SettingsPart? part, String? target}) =>
-      unawaited(
-        openSettingsPlace(
-          context,
-          place,
-          part: part,
-          target: target,
-          tiles: this,
-        ),
-      );
+  void _open(SettingsPlace place, {SettingsPart? part, String? target}) {
+    final previous = _route;
+    PlaceReturn? resume;
+    if (previous != null &&
+        previous.place.value == place &&
+        previous.taken.value > 0 &&
+        part == null &&
+        target == null) {
+      resume = previous.takeReturn();
+      if (resume == null) return;
+    }
+    unawaited(
+      openSettingsPlace(
+        context,
+        place,
+        part: part,
+        target: target,
+        tiles: this,
+        resume: resume,
+      ),
+    );
+  }
 
   Future<void> _search() async {
     if (!_inFront) return;
@@ -343,7 +370,10 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
     final opening = _profile?.taken;
     final growing =
         opening != kAlwaysDismissedAnimation &&
-            MaterialMotionScope.of(context).atLeast(MaterialMotionTier.mid)
+            MaterialMotionScope.of(
+              context,
+              MotionArea.pages,
+            ).atLeast(MaterialMotionTier.mid)
         ? opening
         : null;
     final profile = isDesktopPlatform
@@ -382,7 +412,7 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
             ],
           );
     final places = settingsPlaces(ref, watch: true);
-    return PlaceViewer(
+    final page = PlaceViewer(
       key: _inside,
       // The photo moves on the profile route. Let the grid rest through
       // both transitions, including the frames before TickerMode changes.
@@ -477,6 +507,7 @@ class _SettingsPlacesRootState extends ConsumerState<SettingsPlacesRoot>
         ],
       ),
     );
+    return _revealed.controls(child: page);
   }
 }
 

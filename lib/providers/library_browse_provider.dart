@@ -40,9 +40,12 @@ class LibraryBrowseEntry {
   /// An album's release year when its songs carry one.
   final int? year;
 
-  /// When an album's newest song was added, as the Recently Added sort
-  /// reads it.
+  /// When the newest song of an album or an artist was added, as the
+  /// Recently Added sort reads it.
   final DateTime? addedAt;
+
+  /// How many albums an artist has here.
+  final int? albumCount;
 
   const LibraryBrowseEntry({
     required this.source,
@@ -57,6 +60,7 @@ class LibraryBrowseEntry {
     this.completeness,
     this.year,
     this.addedAt,
+    this.albumCount,
   });
 
   factory LibraryBrowseEntry.fromRow(
@@ -77,7 +81,8 @@ class LibraryBrowseEntry {
       trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
       completeness: AlbumCompleteness.fromRow(row),
       year: isArtist ? null : _releaseYear(row['sort_release']),
-      addedAt: isArtist ? null : _addedAt(row['sort_added']),
+      addedAt: _addedAt(row['sort_added']),
+      albumCount: isArtist ? (row['album_count'] as num?)?.toInt() : null,
     );
   }
 
@@ -180,6 +185,28 @@ final libraryBrowsePageLoaderProvider =
           artists: false,
           nextCursor: page.nextCursor,
         );
+      };
+    });
+
+/// The same album as the Library grid, including single songs and albums
+/// split across downloads and scanned folders. Only read its summary here.
+final libraryAlbumLookupProvider =
+    Provider<Future<LibraryBrowseEntry?> Function(String)>((ref) {
+      final includeLocal = ref.watch(
+        settingsProvider.select((s) => s.localLibraryEnabled),
+      );
+      return (key) async {
+        final page = await LibraryDatabase.instance.getQueueAlbumPageResult(
+          QueueLibraryDbQuery(
+            albumKey: key,
+            includeLocal: includeLocal,
+            includeSingleTrackAlbums: true,
+            combineAlbumSources: true,
+            limit: 1,
+          ),
+        );
+        if (page.rows.isEmpty) return null;
+        return LibraryBrowseEntry.fromRow(page.rows.first, isArtist: false);
       };
     });
 

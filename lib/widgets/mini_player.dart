@@ -24,7 +24,7 @@ import 'package:mornye/providers/player_motion_artwork_provider.dart';
 import 'package:mornye/providers/player_artwork_video_provider.dart';
 import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/routes/player_morph.dart'
-    show PlayerMorphCopy, playerMorphsParts;
+    show PlayerMorphCopy, playerMorphTitleStyle, playerMorphsParts;
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/cover_palette.dart';
@@ -53,6 +53,7 @@ import 'package:mornye/widgets/player_artwork.dart';
 import 'package:mornye/widgets/player_drag_region.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_state.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_widgets.dart';
+import 'package:mornye/widgets/player_look/look_dock.dart';
 import 'package:mornye/widgets/player_track_crossfade.dart';
 import 'package:mornye/widgets/player_track_swipe.dart';
 import 'package:mornye/widgets/player_underlay.dart';
@@ -63,6 +64,7 @@ import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/swipe_commit_haptic.dart';
 import 'package:mornye/widgets/mini_player_handoff.dart';
 import 'package:mornye/widgets/mini_player_hold_menu.dart';
+import 'package:mornye/widgets/motion/mornye_glyph_replace.dart';
 import 'package:mornye/widgets/motion/place_glide.dart';
 import 'package:mornye/widgets/motion/queue_added_nudge.dart';
 import 'package:mornye/widgets/motion/step_swap.dart';
@@ -70,6 +72,7 @@ import 'package:mornye/widgets/motion_header_banner.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/mornye_context_menu.dart' show mornyeMenuAnchor;
 import 'package:mornye/widgets/mornye_glass_press.dart';
+import 'package:mornye/widgets/mornye_tablet_player.dart';
 import 'package:mornye/widgets/mornye_player_background.dart'
     show mornyePlayerGradient;
 
@@ -82,7 +85,11 @@ class MiniPlayer extends ConsumerStatefulWidget {
     this.floating = false,
     this.beside,
     this.showNext = true,
+    this.wide = false,
   });
+
+  /// Mornye only: a tablet's capsule with every control.
+  final bool wide;
 
   /// The bottom bar uses this to stop sharing the lift's backdrop while the
   /// menu shows its own copy of the player.
@@ -202,15 +209,19 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
   Widget build(BuildContext context) {
     if (!ref.watch(playerUiEnabledProvider)) return const SizedBox.shrink();
     final floating = widget.floating && !context.isMornye;
-    final body = Listener(
-      onPointerDown: (_) => _warmAgain(),
-      child: _MiniPlayerBody(
-        compact: widget.compact,
-        bottomPadding: widget.bottomPadding,
-        onGlassLiftChanged: widget.onGlassLiftChanged,
-        floating: floating,
-        beside: floating ? widget.beside : null,
-        showNext: widget.showNext,
+    final body = MotionRegion(
+      area: MotionArea.player,
+      child: Listener(
+        onPointerDown: (_) => _warmAgain(),
+        child: _MiniPlayerBody(
+          compact: widget.compact,
+          bottomPadding: widget.bottomPadding,
+          onGlassLiftChanged: widget.onGlassLiftChanged,
+          floating: floating,
+          beside: floating ? widget.beside : null,
+          showNext: widget.showNext,
+          wide: widget.wide && context.isMornye,
+        ),
       ),
     );
     // The floating card keeps the calm app scheme.
@@ -236,6 +247,7 @@ class _MiniPlayerBody extends ConsumerStatefulWidget {
     required this.floating,
     required this.beside,
     required this.showNext,
+    required this.wide,
   });
 
   final bool compact;
@@ -244,6 +256,7 @@ class _MiniPlayerBody extends ConsumerStatefulWidget {
   final bool floating;
   final PlayerBesideBar? beside;
   final bool showNext;
+  final bool wide;
 
   @override
   ConsumerState<_MiniPlayerBody> createState() => _MiniPlayerBodyState();
@@ -334,8 +347,17 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
   @override
   bool get besideBar => widget.beside != null;
 
+  // A docked player in the card's place has the song.
   @override
-  bool get hasSong => _lastShown != null;
+  bool get hasSong =>
+      _lastShown != null && !(LookDock.maybeOf(context)?.isOpen ?? false);
+
+  /// The docked player that comes up here instead of the page.
+  LookDockState? get _lookDock {
+    if (!widget.floating || !mounted) return null;
+    final dock = LookDock.maybeOf(context);
+    return dock != null && dock.docks ? dock : null;
+  }
 
   @override
   void openPlayer() => _openNowPlaying();
@@ -531,17 +553,20 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
     double initialOpenProgress = 0,
     double initialOpenVelocity = 0,
     Widget? dragPage,
+    int page = 0,
   }) {
     final mornye = context.isMornye;
     final mediaItem = ref.read(currentMediaItemProvider).value;
     final colorScheme = Theme.of(context).colorScheme;
     return NowPlayingRoute(
-      child: const NowPlayingScreen(),
+      child: NowPlayingScreen(initialPage: page),
       initialOpenProgress: initialOpenProgress,
       initialOpenVelocity: initialOpenVelocity,
       dragPage: dragPage,
       miniPlayerGeometry: () {
         if (!mounted || _leaving != null) return null;
+        // The page slides off a docked player that took this place.
+        if (_lookDock?.isOpen ?? false) return null;
         if (_rowCard case final row?) {
           return (surface: row.surface, artwork: row.artwork);
         }
@@ -561,13 +586,25 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
               final style = widget.floating
                   ? _floatingTitleStyle(textTheme)
                   : textTheme.titleSmall;
-              final fontSize = MediaQuery.textScalerOf(
-                context,
-              ).scale(style?.fontSize ?? 16);
+              final scaler = MediaQuery.textScalerOf(context);
+              final fontSize = scaler.scale(style?.fontSize ?? 16);
+              final lines = _titleBaselines(bounds);
+              // Another device's name stands where the artist was.
+              final gap = ref.read(activeRemotePlaybackProvider) != null
+                  ? null
+                  : lines?.gap;
               return (
                 bounds: bounds,
                 fontSize: fontSize,
-                baseline: _titleBaseline(bounds) ?? fontSize,
+                baseline: lines?.title ?? fontSize,
+                artist: gap == null
+                    ? null
+                    : (
+                        fontSize: scaler.scale(
+                          textTheme.bodyMedium?.fontSize ?? 14,
+                        ),
+                        gap: gap,
+                      ),
               );
             },
       miniPlayerHeader: mornye || isDesktopPlatform || mediaItem == null
@@ -601,36 +638,52 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
     );
   }
 
-  /// How far below [bounds]' top the title's first baseline is drawn.
-  double? _titleBaseline(Rect bounds) {
-    RenderParagraph? title;
+  /// How far below [bounds]' top the title's first baseline is drawn, and
+  /// how far under it the next line's is laid out: the player's copy of the
+  /// lines does not shrink with the page behind.
+  ({double title, double? gap})? _titleBaselines(Rect bounds) {
+    final root = _titlesKey.currentContext?.findRenderObject();
+    if (root == null) return null;
+    double? title;
+    double? artist;
     void visit(RenderObject node) {
-      if (title != null) return;
-      if (node is RenderParagraph) {
-        title = node;
-      } else {
+      if (artist != null) return;
+      if (node is! RenderParagraph) {
         node.visitChildren(visit);
+        return;
+      }
+      if (!node.hasSize) return;
+      // The paragraph caches this until layout changes. Only its transform
+      // needs to follow the moving bar on every frame of a close.
+      final own = node.getDryBaseline(
+        node.constraints,
+        TextBaseline.alphabetic,
+      );
+      if (own == null) return;
+      final drawn = MatrixUtils.transformPoint(
+        node.getTransformTo(root),
+        Offset(0, own),
+      ).dy;
+      if (title == null) {
+        title = drawn;
+      } else if (drawn > title! + 1) {
+        artist = drawn;
       }
     }
 
-    final root = _titlesKey.currentContext?.findRenderObject();
-    if (root == null) return null;
     visit(root);
-    final paragraph = title;
-    if (paragraph == null || !paragraph.hasSize) return null;
-    // The paragraph caches this until layout changes. Only its transform
-    // needs to follow the moving bar on every frame of a close.
-    final baseline = paragraph.getDryBaseline(
-      paragraph.constraints,
-      TextBaseline.alphabetic,
-    );
-    if (baseline == null) return null;
+    final first = title;
+    if (first == null) return null;
+    final second = artist;
     // In the same space as [bounds], including while the shell recedes.
-    return MatrixUtils.transformPoint(
-          paragraph.getTransformTo(geometryRoot),
-          Offset(0, baseline),
-        ).dy -
-        bounds.top;
+    final drawn = MatrixUtils.transformPoint(
+      root.getTransformTo(geometryRoot),
+      Offset(0, first),
+    ).dy;
+    return (
+      title: drawn - bounds.top,
+      gap: second == null ? null : second - first,
+    );
   }
 
   // Playback may have changed since the player opened. Follow the same
@@ -681,7 +734,7 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
         builder: (context) {
           final copy = PlayerMorphCopy.maybeOf(context);
           if (copy == null) return child;
-          final opacity = fades ? copy.fading : (copy.held ? 1.0 : 0.0);
+          final opacity = fades ? copy.fading : copy.lines;
           return Opacity(opacity: opacity, child: child);
         },
       );
@@ -974,6 +1027,7 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
         NowPlayingRoute.moving.value ||
         _leaving != null ||
         _rowCard != null ||
+        _lookDock != null ||
         MaterialMotionScope.reduced(context) ||
         ref.read(currentMediaItemProvider).value == null) {
       return;
@@ -1262,6 +1316,9 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
   void _onVerticalDragUpdate(DragUpdateDetails details) {
     _dragUp -= details.primaryDelta ?? 0;
     _openHaptic.update(_dragUp > 48);
+    if (_lookDock case final dock?) {
+      return dock.pull(-(details.primaryDelta ?? 0));
+    }
     if (isDesktopPlatform || MaterialMotionScope.reduced(context)) return;
     if (_dragUp > 0) {
       _dragSettleGen++;
@@ -1280,6 +1337,7 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
   }
 
   void _openNowPlaying() {
+    if (_lookDock case final dock?) return dock.open();
     // A tap can catch a returning preview. Keep the Material surface in
     // place, including the full player already mounted on a phone.
     if (_dragOverlay != null &&
@@ -1287,6 +1345,16 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
       _removeDragPreview(resetMoving: false);
     }
     _pushPlayer(0);
+  }
+
+  /// Opens the full player on its lyrics (1) or Up Next (2).
+  void _openPlayerPage(int page) {
+    if (_dragRoute?.navigator != null) return;
+    _removeDragPreview(resetMoving: false);
+    Navigator.of(
+      context,
+      rootNavigator: true,
+    ).push(_createNowPlayingRoute(page: page));
   }
 
   /// Takes the preview away one frame after the push. The pushed route is
@@ -1307,6 +1375,7 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
     final travel = _dragUp;
     _dragUp = 0;
     final velocity = -(details.primaryVelocity ?? 0);
+    if (_lookDock case final dock?) return dock.release(velocity);
     if (velocity > NowPlayingRoute.flickSpeed ||
         (velocity >= 0 && travel > 48)) {
       _pushPlayer(velocity);
@@ -1383,7 +1452,12 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
     final textTheme = Theme.of(context).textTheme;
     final mornye = context.isMornye;
     final floating = widget.floating;
-    final subtitleStyle = floating ? textTheme.bodyMedium : textTheme.bodySmall;
+    // Both lines of a tablet's capsule have one size.
+    final subtitleStyle = floating
+        ? textTheme.bodyMedium
+        : widget.wide
+        ? textTheme.bodySmall?.copyWith(fontSize: 15)
+        : textTheme.bodySmall;
     final titles = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -1393,14 +1467,28 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
           maxCycles: marqueeCycles,
           playing: playing,
           revealOverflowOnly: mornye,
-          child: ExplicitTrackTitle(
-            title: mediaItem.title,
-            explicit: parseExplicitFlag(mediaItem.extras?['explicit']) == true,
-            style: floating
-                ? _floatingTitleStyle(textTheme)
-                : textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          softEnds: widget.wide,
+          child: Builder(
+            builder: (context) {
+              final style = floating
+                  ? _floatingTitleStyle(textTheme)
+                  : textTheme.titleSmall?.copyWith(
+                      fontSize: widget.wide ? 15 : null,
+                      fontWeight: FontWeight.w600,
+                    );
+              // Over a growing player its letters turn into the page's.
+              final copy = floating ? PlayerMorphCopy.maybeOf(context) : null;
+              return ExplicitTrackTitle(
+                title: mediaItem.title,
+                explicit:
+                    parseExplicitFlag(mediaItem.extras?['explicit']) == true,
+                style: copy == null
+                    ? style
+                    : playerMorphTitleStyle(textTheme, style!, copy.fading),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              );
+            },
           ),
         ),
         // Where the music plays while the paired desktop plays in this
@@ -1421,6 +1509,7 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
                   maxCycles: marqueeCycles,
                   playing: playing,
                   revealOverflowOnly: mornye,
+                  softEnds: widget.wide,
                   // A station's line is what is on air.
                   child: Text(
                     playerSubtitle(context, ref, mediaItem),
@@ -1539,9 +1628,10 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
               ? floatingCoverRadius
               : 12,
         ),
-        child: SizedBox(
-          width: context.tokens.coverMini,
-          height: context.tokens.coverMini,
+        child: SizedBox.square(
+          dimension: widget.wide
+              ? MornyeTabletPlayer.coverSide
+              : context.tokens.coverMini,
           // A closing Mornye player lands its own cover here, a drag
           // up lifts one off and a Home card hands one down; two would show.
           child: ListenableBuilder(
@@ -1597,6 +1687,8 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
         color: Colors.transparent,
         child: InkWell(
           onTap: _openNowPlaying,
+          // The Mornye bar gives as glass does; its page grows out of it.
+          splashFactory: mornye ? NoSplash.splashFactory : null,
           onHighlightChanged: floating
               ? (pressed) => _pressCard?.call(pressed)
               : null,
@@ -1658,6 +1750,20 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
                         ),
                       ),
                   ],
+                )
+              : widget.wide
+              ? MornyeTabletPlayer(
+                  cover: nudged,
+                  titles: titles,
+                  onMore: (button) => showMiniPlayerHoldMenu(
+                    context,
+                    ref,
+                    mediaItem: mediaItem,
+                    bounds: mornyeMenuAnchor(button),
+                    onOpenPlayer: _openNowPlaying,
+                    preview: false,
+                  ),
+                  onOpenPage: _openPlayerPage,
                 )
               : Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1735,19 +1841,30 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
                                   tooltip: isPlaying
                                       ? context.l10n.actionPause
                                       : context.l10n.tooltipPlay,
-                                  icon: isLoading
+                                  icon: mornye
+                                      ? MornyeTransportGlyph(
+                                          loading: isLoading,
+                                          spinner: const AppLoadingIndicator(
+                                            size: 20,
+                                            strokeWidth: 2.5,
+                                          ),
+                                          glyph: AppIcon(
+                                            isPlaying
+                                                ? CupertinoIcons.pause_fill
+                                                : CupertinoIcons.play_fill,
+                                            key: ValueKey(isPlaying),
+                                            color: colorScheme.onSurface,
+                                          ),
+                                        )
+                                      : isLoading
                                       ? const AppLoadingIndicator(
                                           size: 20,
                                           strokeWidth: 2.5,
                                         )
                                       : AppIcon(
-                                          mornye
-                                              ? (isPlaying
-                                                    ? CupertinoIcons.pause_fill
-                                                    : CupertinoIcons.play_fill)
-                                              : (isPlaying
-                                                    ? Icons.pause
-                                                    : Icons.play_arrow),
+                                          isPlaying
+                                              ? Icons.pause
+                                              : Icons.play_arrow,
                                         ),
                                   onPressed: isLoading
                                       ? null
@@ -1814,6 +1931,7 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
                 // A tap ends this drag too, and takes the page built ahead.
                 if (!mounted || _ahead) return;
                 _dragUp = 0;
+                if (_lookDock case final dock?) return dock.release(-1);
                 _settleDragPreviewClosed();
               },
               child: PlayerTrackSwipeRegion(
@@ -1889,8 +2007,11 @@ class _MiniPlayerBodyState extends ConsumerState<_MiniPlayerBody>
                     },
                     child: MornyeGlassPress(
                       key: _barKey,
-                      radius: 32,
+                      radius: widget.wide ? MornyeTabletPlayer.height / 2 : 32,
                       child: MornyeGlass.navigation(
+                        radius: widget.wide
+                            ? MornyeTabletPlayer.height / 2
+                            : 32,
                         tintOpacity: MornyeTheme.chromeOpacity(context),
                         blurEnabled: ref.watch(mornyeBlurEnabledProvider),
                         child: swipeable,

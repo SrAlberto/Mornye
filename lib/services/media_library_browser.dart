@@ -3,10 +3,12 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/album_track_order.dart';
 import 'package:mornye/models/download_history.dart';
+import 'package:mornye/models/recent_music.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/services/audiobooks/audiobook_database.dart';
 import 'package:mornye/services/audiobooks/audiobook_models.dart';
@@ -18,6 +20,7 @@ import 'package:mornye/services/library_collections_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/services/library_search.dart';
+import 'package:mornye/services/listening_statistics.dart' show ListeningTrack;
 import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/media_progress.dart';
 import 'package:mornye/services/playable_media.dart';
@@ -30,6 +33,7 @@ import 'package:mornye/services/track_file_resolver.dart';
 import 'package:mornye/utils/artist_utils.dart' show splitArtistNames;
 import 'package:mornye/utils/file_access.dart' show fileExists;
 import 'package:mornye/utils/library_artist_name.dart' show libraryArtistKey;
+import 'package:mornye/utils/spoken_time_left.dart';
 import 'package:path/path.dart' as p;
 
 part 'media_library_browser_spoken.dart';
@@ -127,11 +131,15 @@ class BrowserCoverProvider {
   }
 }
 
+/// One of Home's mixes as a media browser shows and plays it. The [id] stays
+/// the same while the mix gathers the same thing.
+typedef BrowserMix = ({String id, String title, List<PlayableMedia> songs});
+
 /// The Library as media browsers such as Android Auto show it: tabs for
 /// songs, albums, artists and playlists, a search, and the queue each item
-/// plays. With radio, podcasts or audiobooks to show, those get the tabs
-/// and the Library becomes one. Item ids are `mornye-browse:` URIs, apart
-/// from the queue's own ids.
+/// plays. With something for Home, or radio, podcasts or audiobooks to
+/// show, those get the tabs and the Library becomes one. Item ids are
+/// `mornye-browse:` URIs, apart from the queue's own ids.
 class MediaLibraryBrowser {
   MediaLibraryBrowser({
     required this.library,
@@ -140,6 +148,7 @@ class MediaLibraryBrowser {
     required this.includeLocal,
     required this.strings,
     bool Function()? showsSpoken,
+    this.recent,
     RadioDatabase? radio,
     PodcastDatabase? podcasts,
     AudiobookDatabase? audiobooks,
@@ -171,6 +180,13 @@ class MediaLibraryBrowser {
   /// destination does.
   final bool Function() showsSpoken;
 
+  /// The music played last, the latest first, for Home.
+  final Future<List<RecentMusic>> Function(int limit)? recent;
+
+  /// The mixes the app keeps for its own Home. The app sets it, with or
+  /// without its screens open.
+  Future<List<BrowserMix>> Function()? mixes;
+
   /// Notes a station a browser item starts, as the Radio page does. The app
   /// shell sets it; without one the station goes into the recent stations
   /// directly.
@@ -196,6 +212,13 @@ class MediaLibraryBrowser {
   static const listLimit = 500;
   static const _itemsPerFolder = 50;
 
+  /// The most items Home's Continue listening shows, so the mixes stay near.
+  static const _homeContinueLimit = 10;
+
+  /// The albums the Library shows above its lists, so the lists stay near.
+  static const _recentAlbumsLimit = 6;
+
+  static const homeId = '$_scheme:home';
   static const songsId = '$_scheme:songs';
   static const albumsId = '$_scheme:albums';
   static const artistsId = '$_scheme:artists';
@@ -222,8 +245,28 @@ class MediaLibraryBrowser {
   static const _gridChildren = <String, dynamic>{
     AndroidContentStyle.browsableHintKey: AndroidContentStyle.gridItemHintValue,
   };
+  static const _listChildren = <String, dynamic>{
+    AndroidContentStyle.browsableHintKey: AndroidContentStyle.listItemHintValue,
+  };
+  static const _gridPlayable = <String, dynamic>{
+    AndroidContentStyle.playableHintKey: AndroidContentStyle.gridItemHintValue,
+  };
   static const _groupTitleKey =
       'android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT';
+
+  // Keys of androidx.media.utils.MediaConstants and MediaDescriptionCompat.
+  static const _singleItemKey =
+      'android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT';
+  static const _explicitKey = 'android.media.IS_EXPLICIT';
+  static const _downloadKey = 'android.media.extra.DOWNLOAD_STATUS';
+  static const _downloaded = 2;
+
+  /// The white icon of a tab, a drawable `notification_keep.xml` keeps.
+  /// Debug builds install under their own package name.
+  static Uri _tabIcon(String name) => Uri.parse(
+    'android.resource://com.zarz.mornye${kDebugMode ? '.debug' : ''}'
+    '/drawable/ic_browse_$name',
+  );
 
   static bool isBrowserId(String id) => id.startsWith('$_scheme:');
 
@@ -316,7 +359,8 @@ class MediaLibraryBrowser {
     final requested = hostPages ? size - (shuffle ? 1 : 0) : _itemsPerFolder;
     final count = min(requested, _itemsPerFolder);
     final items = switch (uri.path) {
-      'library' => _libraryTabs(),
+      'home' => await _homeItems(),
+      'library' => await _libraryItems(),
       'radio' => await _spoken.stationItems(),
       'podcasts' => await _spoken.podcastItems(),
       'show' => await _spoken.episodeItems(query['id'] ?? ''),
@@ -346,7 +390,7 @@ class MediaLibraryBrowser {
     final length = min(count, items.length - skip);
     final children = [
       if (shuffle) _shuffleItem(),
-      ...items.getRange(skip, skip + length),
+      ...await _markDownloads(items.sublist(skip, skip + length)),
       if (skip + length < items.length &&
           (!hostPages || requested > _itemsPerFolder))
         MediaItem(
@@ -362,30 +406,205 @@ class MediaLibraryBrowser {
     return children.sublist(from, min(from + size, children.length));
   }
 
-  /// The Library's tabs, else, with radio, podcasts or audiobooks to show,
-  /// the Library and those: cars show at most four tabs.
+  /// Home, the Library, Radio and Podcasts, each only with something in it
+  /// apart from the Library: cars show at most four tabs. The Library's own
+  /// lists are the tabs while it is alone.
   Future<List<MediaItem>> _tabs() async {
-    final spoken = await _spoken.tabs();
-    if (spoken.isEmpty) return _libraryTabs();
+    final (home, spoken) = await (_hasHome(), _spoken.tabs()).wait;
+    if (!home && spoken.isEmpty) return _libraryTabs(icons: true);
+    final l10n = strings();
     return [
-      MediaItem(id: libraryId, title: strings().navLibrary, playable: false),
+      if (home)
+        MediaItem(
+          id: homeId,
+          title: l10n.navHome,
+          artUri: _tabIcon('home'),
+          playable: false,
+          extras: _gridPlayable,
+        ),
+      MediaItem(
+        id: libraryId,
+        title: l10n.navLibrary,
+        artUri: _tabIcon('library'),
+        playable: false,
+        extras: _listChildren,
+      ),
       ...spoken,
     ];
   }
 
-  List<MediaItem> _libraryTabs() {
+  /// The Library's lists. The white [icons] are for tabs only: in a list
+  /// they would be artwork, white on a light screen.
+  List<MediaItem> _libraryTabs({bool icons = false}) {
     final l10n = strings();
+    Uri? icon(String name) => icons ? _tabIcon(name) : null;
     return [
-      MediaItem(id: songsId, title: l10n.searchSongs, playable: false),
+      MediaItem(
+        id: songsId,
+        title: l10n.searchSongs,
+        artUri: icon('songs'),
+        playable: false,
+      ),
       MediaItem(
         id: albumsId,
         title: l10n.searchAlbums,
+        artUri: icon('albums'),
         playable: false,
         extras: _gridChildren,
       ),
-      MediaItem(id: artistsId, title: l10n.searchArtists, playable: false),
-      MediaItem(id: playlistsId, title: l10n.searchPlaylists, playable: false),
+      MediaItem(
+        id: artistsId,
+        title: l10n.searchArtists,
+        artUri: icon('artists'),
+        playable: false,
+      ),
+      MediaItem(
+        id: playlistsId,
+        title: l10n.searchPlaylists,
+        artUri: icon('playlists'),
+        playable: false,
+      ),
     ];
+  }
+
+  /// The albums with the newest songs, then the Library's lists. The tab asks
+  /// for a list, so only the albums name their grid, while one has a cover.
+  Future<List<MediaItem>> _libraryItems() async {
+    final albums = await _orNone(
+      () =>
+          _albumItems(offset: 0, limit: _recentAlbumsLimit, sortMode: 'latest'),
+    );
+    if (albums.isEmpty) return _libraryTabs();
+    final l10n = strings();
+    final covers = albums.any((album) => album.artUri != null);
+    return [
+      for (final album in albums)
+        album.copyWith(
+          extras: {
+            ...?_group(l10n.homeRecentlyAdded),
+            if (covers) _singleItemKey: AndroidContentStyle.gridItemHintValue,
+          },
+        ),
+      for (final list in _libraryTabs())
+        list.copyWith(extras: {...?list.extras, ...?_group(l10n.navLibrary)}),
+    ];
+  }
+
+  // Home.
+
+  /// What [load] finds; nothing after an error, so one part of Home never
+  /// takes the others or the tabs with it.
+  static Future<List<T>> _orNone<T>(Future<List<T>> Function()? load) async {
+    try {
+      return await load?.call() ?? const [];
+    } on Object {
+      return const [];
+    }
+  }
+
+  Future<List<RecentMusic>> _recentMusic() =>
+      _orNone(() async => await recent?.call(_homeContinueLimit) ?? const []);
+
+  Future<List<BrowserMix>> _homeMixes() async => [
+    for (final mix in await _orNone(mixes))
+      if (_playable(mix.songs) case final songs when songs.isNotEmpty)
+        (id: mix.id, title: mix.title, songs: songs),
+  ];
+
+  Future<bool> _hasHome() async =>
+      (await _orNone(_spoken.continueItems)).isNotEmpty ||
+      (await _recentMusic()).isNotEmpty ||
+      (await _homeMixes()).isNotEmpty;
+
+  /// What was playing lately, music and spoken items by turns as only the
+  /// spoken ones tell when, then the mixes.
+  Future<List<MediaItem>> _homeItems() async {
+    final (music, spoken, mixes) = await (
+      _recentMusic(),
+      _orNone(_spoken.continueItems),
+      _homeMixes(),
+    ).wait;
+    final group = strings().homeContinueListening;
+    final songs = [for (final item in music) _recentItem(item, group)];
+    return [
+      ...[
+        for (var i = 0; i < max(songs.length, spoken.length); i++) ...[
+          if (i < songs.length) songs[i],
+          if (i < spoken.length) spoken[i],
+        ],
+      ].take(_homeContinueLimit),
+      ..._mixItems(mixes),
+    ];
+  }
+
+  MediaItem _recentItem(RecentMusic music, String group) => MediaItem(
+    id: music.id,
+    title: music.title.isEmpty ? strings().unknownTitle : music.title,
+    artist: music.artist.isEmpty ? null : music.artist,
+    artUri: _coverOf(
+      music.source,
+      CoverStore.fetches(music.cover) ? music.cover : null,
+      music.cover,
+    ),
+    extras: _group(group),
+  );
+
+  /// The mixes, each with the cover of a song no mix before it shows. They
+  /// are a list while none has a cover.
+  List<MediaItem> _mixItems(List<BrowserMix> mixes) {
+    final l10n = strings();
+    final covers = <Uri>{};
+    Uri? cover(List<PlayableMedia> songs) {
+      Uri? first;
+      for (final song in songs) {
+        final art = _songArt(song);
+        if (art == null) continue;
+        if (covers.add(art)) return art;
+        first ??= art;
+      }
+      return first;
+    }
+
+    final art = [for (final mix in mixes) cover(mix.songs)];
+    return [
+      for (final (index, mix) in mixes.indexed)
+        MediaItem(
+          id: _id('mix', {'id': mix.id}),
+          title: mix.title,
+          artist: l10n.tracksCount(mix.songs.length),
+          artUri: art[index],
+          extras: {
+            ...?_group(l10n.homeMixesForYou),
+            if (covers.isEmpty)
+              _singleItemKey: AndroidContentStyle.listItemHintValue,
+          },
+        ),
+    ];
+  }
+
+  /// Marks the songs among [items] that the app downloaded.
+  Future<List<MediaItem>> _markDownloads(List<MediaItem> items) async {
+    final paths = [for (final item in items) _trackPath(item.id)];
+    if (paths.nonNulls.isEmpty) return items;
+    final Map<String, Object?> downloads;
+    try {
+      downloads = await history.findByFilePaths(paths.nonNulls);
+    } on Object {
+      return items;
+    }
+    return [
+      for (final (index, item) in items.indexed)
+        downloads.containsKey(paths[index])
+            ? item.copyWith(
+                extras: {...?item.extras, _downloadKey: _downloaded},
+              )
+            : item,
+    ];
+  }
+
+  static String? _trackPath(String id) {
+    final uri = _parse(id);
+    return uri?.path == 'track' ? uri!.queryParameters['path'] : null;
   }
 
   MediaItem _shuffleItem() =>
@@ -428,10 +647,13 @@ class MediaLibraryBrowser {
   /// [_browserArt] for a song: the stored cover a network song shows when
   /// it plays (see [CoverStore.songCover]), else its artwork.
   Uri? _songArt(PlayableMedia media) =>
-      _coverProvider?.uriFor(
-        _covers.songCover(media.source, media.coverReference)?.path,
-      ) ??
-      _browserArt(media.artUri);
+      _coverOf(media.source, media.coverReference, media.artUri);
+
+  /// The stored cover of the song [source], whose network cover is
+  /// [reference], else [art].
+  Uri? _coverOf(String source, String? reference, String? art) =>
+      _coverProvider?.uriFor(_covers.songCover(source, reference)?.path) ??
+      _browserArt(art);
 
   static Map<String, dynamic>? _group(String? title) =>
       title == null ? null : {_groupTitleKey: title};
@@ -449,7 +671,7 @@ class MediaLibraryBrowser {
         album: media.album.isEmpty ? null : media.album,
         duration: media.duration,
         artUri: _songArt(media),
-        extras: _group(group),
+        extras: {...?_group(group), if (media.explicit) _explicitKey: 1},
       ),
   ];
 
@@ -498,6 +720,7 @@ class MediaLibraryBrowser {
     String? artist,
     required int offset,
     required int limit,
+    String sortMode = 'a-z',
   }) async {
     final page = await library.getQueueAlbumPageResult(
       QueueLibraryDbQuery(
@@ -505,7 +728,7 @@ class MediaLibraryBrowser {
         albumArtist: artist,
         offset: offset,
         limit: limit,
-        sortMode: 'a-z',
+        sortMode: sortMode,
         includeLocal: includeLocal(),
       ),
     );
@@ -741,10 +964,8 @@ class MediaLibraryBrowser {
       _spoken.search(text),
     ).wait;
     return [
-      ..._trackItems(
-        _id('search', {'q': text}),
-        songs,
-        group: l10n.searchSongs,
+      ...await _markDownloads(
+        _trackItems(_id('search', {'q': text}), songs, group: l10n.searchSongs),
       ),
       for (final hit in albums)
         _albumItem(
@@ -822,9 +1043,72 @@ class MediaLibraryBrowser {
     ]).firstOrNull;
   }
 
+  /// What the songs [played] last belong to: their albums, each once, or the
+  /// song itself where the Library has no other of its album. Songs outside
+  /// the Library are left out.
+  Future<List<RecentMusic>> recentOf(
+    Iterable<ListeningTrack> played, {
+    required int limit,
+  }) async {
+    final paths = [for (final track in played) track.key];
+    if (paths.isEmpty) return const [];
+    final downloads = await history.findByFilePaths(paths);
+    final ids = includeLocal()
+        ? await library.getPhysicalFileIdsByPath([
+            for (final path in paths)
+              if (!downloads.containsKey(path)) path,
+          ])
+        : const <String, String>{};
+    final seen = <String>{};
+    final wholes = <String, bool>{};
+    final recent = <RecentMusic>[];
+    for (final path in paths) {
+      if (recent.length == limit) break;
+      final download = downloads[path];
+      final row = download == null
+          ? await library.getById(ids[path] ?? '')
+          : null;
+      if (download == null && row == null) continue;
+      final source = download == null ? 'local' : 'downloaded';
+      final local = row == null ? null : LocalLibraryItem.fromJson(row);
+      final song = local == null
+          ? playableFromHistory(DownloadHistoryItem.fromJson(download!))
+          : playableFromLocal(local);
+      final artist = switch (song.albumArtist) {
+        final String name when name.isNotEmpty => name,
+        _ => song.artist,
+      };
+      final album = {
+        'source': source,
+        'key': local?.albumKey ?? '',
+        'name': song.album,
+        'artist': artist,
+      };
+      final albumId = _id('album', album);
+      if (seen.contains(albumId)) continue;
+      final whole =
+          song.album.isNotEmpty &&
+          (wholes[albumId] ??= (await _albumSongs(album)).length > 1);
+      final id = whole
+          ? albumId
+          : _id('song', {'source': source, 'id': song.id, 'name': song.title});
+      if (!seen.add(id)) continue;
+      recent.add((
+        id: id,
+        album: whole,
+        title: whole ? song.album : song.title,
+        artist: whole ? artist : song.artist,
+        source: song.source,
+        cover: song.artUri,
+      ));
+    }
+    return recent;
+  }
+
   /// The queue a browser item plays: the songs of the folder a song was
-  /// chosen from, starting at that song, the whole Library shuffled, or a
-  /// station, episode or audiobook as the app's own pages play it.
+  /// chosen from, starting at that song, a whole album or mix, the whole
+  /// Library shuffled, or a station, episode or audiobook as the app's own
+  /// pages play it.
   Future<BrowserQueue?> queueFor(String mediaId) async {
     final uri = _parse(mediaId);
     if (uri == null) return null;
@@ -840,6 +1124,15 @@ class MediaLibraryBrowser {
       final query = uri.queryParameters;
       final song = await _song(query['source'] ?? '', query['id'] ?? '');
       return song == null ? null : (items: [song], index: 0, shuffle: false);
+    }
+    if (uri.path == 'mix') {
+      final id = uri.queryParameters['id'];
+      final mix = (await _homeMixes()).where((mix) => mix.id == id).firstOrNull;
+      return mix == null ? null : (items: mix.songs, index: 0, shuffle: false);
+    }
+    if (uri.path == 'album') {
+      final songs = await _albumSongs(uri.queryParameters);
+      return songs.isEmpty ? null : (items: songs, index: 0, shuffle: false);
     }
     if (uri.path != 'track') return null;
     final parent = _parse(uri.queryParameters['parent'] ?? '');

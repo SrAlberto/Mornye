@@ -28,7 +28,27 @@ class StepSwap extends StatefulWidget {
     this.alignment = AlignmentDirectional.topStart,
     this.distance,
     this.clip = false,
-  });
+  }) : _pass = null;
+
+  /// A player's change of song or lyric. Each part keeps its own curve
+  /// and fades in proportion to its distance from the middle, even in
+  /// the Cupertino player.
+  const StepSwap.passing({
+    super.key,
+    required this.value,
+    required this.child,
+    required this.step,
+    required double this.distance,
+    required AppMotionSpec motion,
+    required double fade,
+    required bool moving,
+    this.alignment = Alignment.center,
+    this.axis = Axis.horizontal,
+  }) : assert(fade >= 1),
+       clip = false,
+       _pass = (motion: motion, fade: fade, moving: moving);
+
+  final ({AppMotionSpec motion, double fade, bool moving})? _pass;
 
   /// Names what [child] shows; a new value swaps.
   final Object? value;
@@ -75,9 +95,10 @@ typedef _Motion = ({double along, double alpha}) Function(double t);
 
 /// A child and the id that keeps its element while it leaves.
 class _Slot {
-  const _Slot(this.id, this.child);
+  const _Slot(this.id, this.value, this.child);
 
   final int id;
+  final Object? value;
   final Widget child;
 
   Widget build({required bool leaving}) {
@@ -104,14 +125,72 @@ class _Leaving {
 }
 
 /// One swap's timing, read from its controller's value.
-class _Run {
-  _Run({required this.step, required this.distance}) {
+abstract interface class _Run {
+  int get step;
+  Duration get duration;
+  ({double along, double alpha}) arriving(double t);
+  _Motion leaving(_Leaving from);
+}
+
+class _Passing implements _Run {
+  _Passing({
+    required this.motion,
+    required this.fade,
+    required this.step,
+    required double distance,
+    required _Leaving? from,
+    required double strongest,
+  }) : _travel = step * distance,
+       _start = from?.along ?? step * distance,
+       // Repeated skips may have already faded most of the outgoing
+       // picture. Delay the new one only in proportion to what is left.
+       _fadeIn = from != null ? 1 - from.alpha : 1 + (fade - 1) * strongest;
+
+  final AppMotionSpec motion;
+  final double fade;
+  @override
+  final int step;
+  final double _travel;
+  final double _start;
+  final double _fadeIn;
+
+  @override
+  Duration get duration => motion.duration;
+
+  @override
+  ({double along, double alpha}) arriving(double t) {
+    final left = 1 - motion.curve.transform(t);
+    return (along: _start * left, alpha: (1 - left * _fadeIn).clamp(0.0, 1.0));
+  }
+
+  @override
+  _Motion leaving(_Leaving from) => (t) {
+    final moved = motion.curve.transform(t);
+    return (
+      along: from.along - _travel * moved,
+      alpha: from.alpha * (1 - moved * fade).clamp(0.0, 1.0),
+    );
+  };
+}
+
+class _Step implements _Run {
+  _Step({
+    required this.step,
+    required this.distance,
+    required _Leaving? returning,
+    required double strongest,
+  }) : _start = returning?.along ?? step * distance,
+       _alpha = returning?.alpha ?? 0 {
     // The new child starts once the old one is a quarter gone, so the two
     // barely overlap and no frame between them is empty. In place, it waits
     // until the old one is nearly gone, so two never read on one spot.
-    final delay = step == 0 ? _inPlaceDelay : _stepDelay;
+    // After an interruption the labels can already be faint. The new
+    // one need only wait for the opacity that is still on screen.
+    final delay = returning != null
+        ? Duration.zero
+        : (step == 0 ? _inPlaceDelay : _stepDelay) * strongest;
     length = [
-      if (step != 0) _move.duration,
+      if (step != 0 || _start != 0) _move.duration,
       _fadeOut.duration,
       delay + _fade.duration,
     ].reduce((a, b) => a > b ? a : b);
@@ -131,9 +210,14 @@ class _Run {
   static final _inPlaceDelay = _fadeOut.duration * curveTimeFor(_fadeOut, 0.75);
   static final _stepDelay = _fadeOut.duration * curveTimeFor(_fadeOut, 0.25);
 
+  @override
   final int step;
   final double distance;
+  final double _start;
+  final double _alpha;
   late final Duration length;
+  @override
+  Duration get duration => MotionPace.duration(length);
   late final double _moveEnd;
   late final double _fadeOutEnd;
   late final double _fadeInStart;
@@ -152,9 +236,11 @@ class _Run {
   double _in(double t) =>
       _over(_fade, (t - _fadeInStart).clamp(0.0, 1.0), _fadeInEnd);
 
+  @override
   ({double along, double alpha}) arriving(double t) =>
-      (along: step * distance * (1 - _moved(t)), alpha: _in(t));
+      (along: _start * (1 - _moved(t)), alpha: _alpha + (1 - _alpha) * _in(t));
 
+  @override
   _Motion leaving(_Leaving from) =>
       (t) => (
         along: from.along - step * distance * _moved(t),
@@ -166,14 +252,22 @@ class _StepSwapState extends State<StepSwap>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
   int _ids = 0;
-  late _Slot _current = _Slot(_ids++, widget.child);
+  late _Slot _current = _slot();
   List<_Leaving> _leaving = const [];
   _Run? _run;
 
-  bool get _moves =>
-      TickerMode.valuesOf(context).enabled &&
-      MaterialMotionScope.allows(context, MaterialMotionTier.mid) &&
-      materialRefreshedLayout(context);
+  _Slot _slot([int? id]) => _Slot(id ?? _ids++, widget.value, widget.child);
+
+  bool get _moves {
+    if (!TickerMode.valuesOf(context).enabled) return false;
+    if (widget._pass case final pass?) {
+      return pass.moving &&
+          pass.motion.duration > Duration.zero &&
+          !MaterialMotionScope.reduced(context);
+    }
+    return MaterialMotionScope.allows(context, MaterialMotionTier.mid) &&
+        materialRefreshedLayout(context);
+  }
 
   void _finish() {
     _controller?.stop();
@@ -191,17 +285,28 @@ class _StepSwapState extends State<StepSwap>
   void didUpdateWidget(StepSwap oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.value == widget.value) {
-      _current = _Slot(_current.id, widget.child);
+      if (_run != null && !_moves) _finish();
+      _current = _slot(_current.id);
       return;
     }
     if (!_moves) {
       _finish();
-      _current = _Slot(_ids++, widget.child);
+      _current = _slot();
       return;
     }
     // What shows now leaves from where it stands; the faintest go at once.
     final run = _run;
     final t = _controller?.value ?? 1;
+    // A waiting label can change while the same line fades out. Keep the
+    // clock running so a burst of updates cannot restart the delay forever.
+    if (run != null &&
+        run.step == widget.step.sign &&
+        (run.step == 0 || run is _Passing) &&
+        run.arriving(t).alpha == 0 &&
+        !_leaving.any((line) => line.slot.value == widget.value)) {
+      _current = _slot();
+      return;
+    }
     final shown = [
       if (run != null)
         for (final leaving in _leaving)
@@ -217,21 +322,49 @@ class _StepSwapState extends State<StepSwap>
           return _Leaving(_current, now.along, now.alpha);
         }(),
     ].where((leaving) => leaving.alpha >= 0.02).toList();
-    _leaving = shown.length > 2 ? shown.sublist(shown.length - 2) : shown;
-    _current = _Slot(_ids++, widget.child);
-    final next = _run = _Run(
-      step: widget.step.sign,
-      distance:
-          widget.distance ??
-          (widget.axis == Axis.horizontal
-              ? StepSwap.lineDistance
-              : StepSwap.columnDistance),
+    // Reversing before a line has left brings that same element back,
+    // at the opacity and offset the listener just saw.
+    final found = shown.indexWhere((line) => line.slot.value == widget.value);
+    final returning = found < 0 ? null : shown.removeAt(found);
+    _current = _slot(returning?.slot.id);
+    if (shown.isEmpty && returning?.alpha == 1 && returning?.along == 0) {
+      _finish();
+      return;
+    }
+    if (shown.length > 2) {
+      final faintest = shown.reduce((a, b) => a.alpha <= b.alpha ? a : b);
+      shown.remove(faintest);
+    }
+    _leaving = shown;
+    final strongest = shown.fold<double>(
+      0,
+      (peak, line) => line.alpha > peak ? line.alpha : peak,
     );
+    final pass = widget._pass;
+    final next = _run = pass != null
+        ? _Passing(
+            motion: pass.motion,
+            fade: pass.fade,
+            step: widget.step.sign,
+            distance: widget.distance!,
+            from: returning,
+            strongest: strongest,
+          )
+        : _Step(
+            step: widget.step.sign,
+            returning: returning,
+            strongest: strongest,
+            distance:
+                widget.distance ??
+                (widget.axis == Axis.horizontal
+                    ? StepSwap.lineDistance
+                    : StepSwap.columnDistance),
+          );
     final controller = _controller ??= AnimationController(
       vsync: SteadyStartTicks(this, smoothGaps: true),
     )..addStatusListener(_onStatus);
     controller
-      ..duration = MotionPace.duration(next.length)
+      ..duration = next.duration
       ..forward(from: 0);
   }
 
@@ -257,7 +390,13 @@ class _StepSwapState extends State<StepSwap>
       axis: widget.axis,
       alignment: widget.alignment,
       clip: widget.clip,
-      textDirection: Directionality.maybeOf(context),
+      // Only a horizontal song change follows physical queue order.
+      textDirection:
+          widget._pass != null &&
+              widget.axis == Axis.horizontal &&
+              widget.step != 0
+          ? TextDirection.ltr
+          : Directionality.maybeOf(context),
       progress: run == null ? null : _controller,
       motions: run == null
           ? null

@@ -16,6 +16,7 @@ import 'package:mornye/screens/settings/extension_detail_page.dart';
 import 'package:mornye/widgets/app_switch.dart';
 import 'package:mornye/widgets/connected_tabs.dart';
 import 'package:mornye/widgets/error_card.dart';
+import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/extension_row.dart';
 
 import 'support/pump_frames.dart';
@@ -73,6 +74,47 @@ void main() {
       repo.put(const RepoState(isInitialized: true));
       await tester.pumpAndSettle();
       expect(find.text('Add Repository'), findsWidgets);
+    });
+  }
+
+  for (final (mornye, saved) in [
+    (false, true),
+    (false, false),
+    (true, true),
+    (true, false),
+  ]) {
+    testWidgets('a desktop store startup failure offers a retry '
+        '(mornye=$mornye, saved=$saved)', (tester) async {
+      final (repo, _) = await pumpShelf(
+        tester,
+        const RepoTab(),
+        size: shelfComputer,
+        computer: true,
+        mornye: mornye,
+        copies: const [],
+        repo: const RepoState(),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      if (!mornye) expect(find.byType(ShelfListSkeleton), findsOneWidget);
+      final urls = [if (saved) shelfRegistry];
+      repo.put(RepoState(registryUrls: urls, error: 'Storage unavailable'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ShelfListSkeleton), findsNothing);
+      expect(find.text('Failed to load repository'), findsOneWidget);
+      expect(find.text('Add Repository'), findsNothing);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(repo.refreshes, [true]);
+      repo.put(
+        RepoState(
+          isInitialized: true,
+          registryUrls: urls,
+          extensions: saved ? shelfOffers : const [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Failed to load repository'), findsNothing);
+      expect(find.text(saved ? 'Harbour' : 'Add Repository'), findsWidgets);
     });
   }
 
@@ -178,6 +220,242 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('filtering a held Install away cancels its tap', (tester) async {
+    final (repo, _) = await pumpShelf(
+      tester,
+      const RepoTab(),
+      still: false,
+      size: const Size(412, 1600),
+    );
+    await pumpFrames(tester);
+    final install = _within(
+      find.byKey(const ValueKey('harbour')),
+      findByTooltip('Install'),
+    );
+    final hand = await tester.startGesture(
+      tester.getCenter(install.hitTestable()),
+    );
+    await tester.pump(const Duration(milliseconds: 32));
+    await tester.tap(find.text('Lyrics').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(install.hitTestable(), findsNothing);
+    await hand.up();
+    await pumpFrames(tester);
+    expect(repo.installed, isEmpty);
+    await tester.tap(find.text('All').first);
+    await pumpFrames(tester);
+    await tester.tap(install);
+    expect(repo.installed.single.$1, 'harbour');
+  });
+
+  testWidgets('a row coming back waits for its first visible frame', (
+    tester,
+  ) async {
+    await pumpShelf(
+      tester,
+      const RepoTab(),
+      still: false,
+      size: const Size(412, 1600),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.text('Lyrics').first);
+    await pumpFrames(tester, 28);
+    await tester.tap(find.text('All').first);
+    await tester.pump();
+    final row = find.text('Harbour');
+    expect(row, findsOneWidget);
+    expect(row.hitTestable(), findsNothing);
+    await tester.pump(const Duration(microseconds: 8333));
+    expect(row.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('filter changes only rebuild frames whose corners change', (
+    tester,
+  ) async {
+    await pumpShelf(
+      tester,
+      const RepoTab(),
+      still: false,
+      size: const Size(412, 1600),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.text('Lyrics').first);
+    await tester.pump();
+    final rows = ['North Songs', 'Harbour'];
+    ExpressivePressable frame(String name) =>
+        tester.widget<ExpressivePressable>(
+          find
+              .ancestor(
+                of: find.text(name),
+                matching: find.byType(ExpressivePressable),
+              )
+              .first,
+        );
+    final before = {for (final name in rows) name: frame(name)};
+    final from = _top(tester, 'Second Line');
+    var rebuilt = 0;
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(microseconds: 8333));
+      for (final name in rows) {
+        final next = frame(name);
+        if (!identical(before[name], next)) rebuilt++;
+        before[name] = next;
+      }
+    }
+    final caught = _top(tester, 'Second Line');
+    expect(caught, lessThan(from - 5));
+    await tester.tap(find.text('All').first);
+    await tester.pump();
+    expect(_top(tester, 'Second Line'), closeTo(caught, .1));
+    await pumpFrames(tester, 26);
+    expect(_top(tester, 'Second Line'), closeTo(from, .1));
+    expect(rebuilt, 0);
+  });
+
+  testWidgets('a search can bring a row back mid-fade from no matches', (
+    tester,
+  ) async {
+    await pumpShelf(tester, const RepoTab(), still: false);
+    await pumpFrames(tester);
+    await tester.tap(findByTooltip('Search extensions...'));
+    await pumpFrames(tester);
+    final field = find.byType(EditableText);
+    final name = find.text('North Songs');
+    double ink() {
+      final paints = tester.widgetList(
+        find.ancestor(
+          of: name,
+          matching: find.byWidgetPredicate(
+            (w) => w is Opacity || w is FadeTransition,
+          ),
+        ),
+      );
+      return paints.fold<double>(
+        1,
+        (a, w) =>
+            a *
+            (w is Opacity ? w.opacity : (w as FadeTransition).opacity.value),
+      );
+    }
+
+    await tester.enterText(field, 'zzzz');
+    await tester.pump();
+    await pumpFrames(tester, 2);
+    final held = ink();
+    expect(held, inExclusiveRange(0.0, 1.0));
+    await tester.enterText(field, 'nor');
+    await tester.pump();
+    expect(ink(), closeTo(held, .001));
+    await pumpFrames(tester);
+    expect(ink(), 1.0);
+    expect(name.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('turning motion off settles changing categories at once', (
+    tester,
+  ) async {
+    await pumpShelf(
+      tester,
+      const RepoTab(),
+      still: false,
+      size: const Size(412, 1600),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.text('Lyrics').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(find.text('Harbour'), findsOneWidget);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pump();
+    expect(find.text('Harbour'), findsNothing);
+    final top = _top(tester, 'Second Line');
+    await pumpFrames(tester, 3);
+    expect(_top(tester, 'Second Line'), closeTo(top, .1));
+  });
+
+  testWidgets('opening one extension leaves other row frames in place', (
+    tester,
+  ) async {
+    await pumpShelf(
+      tester,
+      const RepoTab(),
+      still: false,
+      size: const Size(412, 1600),
+    );
+    await pumpFrames(tester);
+    final list = find.byType(ShelfList, skipOffstage: false);
+    final other = find
+        .ancestor(
+          of: find.text('Verse', skipOffstage: false),
+          matching: find.byType(ExpressivePressable, skipOffstage: false),
+        )
+        .first;
+    final frame = tester.widget<ExpressivePressable>(other);
+    await tester.tap(find.text('North Songs'));
+    await tester.pump();
+    final handoff = tester.widget<ExpressivePressable>(other);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.widget<ShelfList>(list).away, 'north-songs');
+    final opened = tester.widget<ExpressivePressable>(other);
+    await pumpFrames(tester);
+    await tester.binding.handlePopRoute();
+    await pumpFrames(tester);
+    expect(tester.widget<ShelfList>(list).away, isNull);
+    expect(find.text('Verse').hitTestable(), findsOneWidget);
+    expect(
+      [
+        handoff,
+        opened,
+        tester.widget(other),
+      ].where((row) => !identical(row, frame)),
+      isEmpty,
+    );
+  });
+
+  testWidgets('returning to a row shows changed data at the same position', (
+    tester,
+  ) async {
+    final entries = [
+      ...shelfOffers,
+      for (var i = 0; i < 120; i++) shelfOffer('Sample $i', ['lyrics']),
+    ];
+    RepoState source(String version) => RepoState(
+      isInitialized: true,
+      registryUrls: const [shelfRegistry],
+      extensions: [
+        entries.first.copyWith(version: version),
+        ...entries.skip(1),
+      ],
+    );
+    final (repo, _) = await pumpShelf(
+      tester,
+      const RepoTab(),
+      repo: source('2.1.0'),
+    );
+    await tester.pumpAndSettle();
+    final scroll = Scrollable.of(
+      tester.element(find.text('North Songs')),
+    ).position;
+    expect(find.text('Version 2.1.0 is ready'), findsOneWidget);
+    repo.put(source('2.2.0'));
+    await tester.pumpAndSettle();
+    expect(find.text('Version 2.2.0 is ready'), findsOneWidget);
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.text('Sample 119').hitTestable(), findsOneWidget);
+    expect(find.text('North Songs'), findsNothing);
+    repo.put(source('2.3.0'));
+    await tester.pumpAndSettle();
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(find.text('Version 2.3.0 is ready'), findsOneWidget);
+    await tester.tap(find.text('North Songs'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ShelfExtensionPage), findsOneWidget);
+  });
+
   testWidgets('a row installs, and the message opens the extension', (
     tester,
   ) async {
@@ -278,6 +556,225 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  for (final size in [shelfPhone, shelfTablet]) {
+    testWidgets('a returning extension reopens from its picture on $size', (
+      tester,
+    ) async {
+      await pumpShelf(tester, const RepoTab(), size: size, still: false);
+      await pumpFrames(tester);
+      final row = find.text('North Songs');
+      final spot = tester.getCenter(row);
+      final page = find.byType(ShelfExtensionPage);
+      final picture = _within(page, find.byType(ShelfCanvas));
+      final list = _within(page, find.byType(CustomScrollView));
+      ScrollPosition scroll() =>
+          tester.widget<CustomScrollView>(list.first).controller!.position;
+      await tester.tapAt(spot);
+      await tester.pump();
+      await pumpFrames(tester);
+      scroll().jumpTo(96);
+      await pumpFrames(tester);
+      final offset = scroll().pixels;
+      expect(offset, greaterThan(0));
+      const frame = Duration(milliseconds: 16);
+      for (final until in [.25, .015]) {
+        final route = tester.widget<ShelfExtensionPage>(page).route!;
+        route.navigator!.pop();
+        await tester.pump();
+        for (var i = 0; i < 50 && route.opening.value > until; i++) {
+          await tester.pump(frame);
+        }
+        final before = route.opening.value;
+        expect(before, inExclusiveRange(0, until + .001));
+        final rect = tester.getRect(picture);
+        await tester.tapAt(spot);
+        await tester.pump();
+        await tester.pump();
+        final next = tester.widget<ShelfExtensionPage>(page).route!;
+        expect(next.isCurrent, isTrue);
+        expect(next.opening.value, closeTo(before, .001));
+        expect(
+          tester.getRect(picture),
+          rectMoreOrLessEquals(rect, epsilon: .1),
+        );
+        await tester.pump(frame);
+        expect(next.opening.value, greaterThan(before));
+        await pumpFrames(tester);
+        expect(scroll().pixels, closeTo(offset, .1));
+        expect(_motion(tester).picture.only, 'north-songs');
+      }
+      await tester.binding.handlePopRoute();
+      await pumpFrames(tester);
+      expect(page, findsNothing);
+      expect(_motion(tester).picture.only, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'an obscured Install cannot be tapped under a closing extension',
+    (tester) async {
+      final (repo, _) = await pumpShelf(
+        tester,
+        const RepoTab(),
+        still: false,
+        size: const Size(412, 1600),
+      );
+      await pumpFrames(tester);
+      final install = _within(
+        find.byKey(const ValueKey('harbour')),
+        findByTooltip('Install'),
+      );
+      final spot = tester.getCenter(install.hitTestable());
+      await tester.tap(find.text('North Songs'));
+      await tester.pump();
+      await pumpFrames(tester);
+      final page = find.byType(ShelfExtensionPage);
+      final old = tester.widget<ShelfExtensionPage>(page).route!;
+      old.navigator!.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 48));
+      expect(old.opening.value, greaterThan(.6));
+      final finger = await tester.startGesture(spot);
+      await pumpFrames(tester, 5);
+      await finger.up();
+      await pumpFrames(tester);
+      expect(page, findsNothing);
+      expect(repo.installed, isEmpty);
+      await tester.tap(install);
+      await pumpFrames(tester);
+      expect(repo.installed.single.$1, 'harbour');
+    },
+  );
+
+  testWidgets('the arriving extension only takes a visible Install', (
+    tester,
+  ) async {
+    final (repo, _) = await pumpShelf(
+      tester,
+      const RepoTab(),
+      still: false,
+      size: const Size(412, 1600),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.text('Harbour'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    final install = _within(
+      find.byType(ShelfExtensionPage),
+      find.text('Install'),
+    );
+    expect(install, findsOneWidget);
+    final spot = tester.getCenter(install);
+    expect(install.hitTestable(), findsNothing);
+    await tester.tapAt(spot);
+    await pumpFrames(tester);
+    expect(repo.installed, isEmpty);
+    await tester.tap(install);
+    await pumpFrames(tester);
+    expect(repo.installed.single.$1, 'harbour');
+  });
+
+  testWidgets(
+    'a switch in an arriving section waits for its first visible frame',
+    (tester) async {
+      final (_, installed) = await pumpShelf(
+        tester,
+        const ExtensionDetailPage(extensionId: 'north-songs'),
+        still: false,
+        size: const Size(412, 1600),
+      );
+      final toggle = find.byType(AppSwitch).first;
+      expect(toggle, findsOneWidget);
+      expect(toggle.hitTestable(), findsNothing);
+      // At 121 ms the first section after the title has started rising,
+      // but its first millisecond still rounds to transparent.
+      await tester.pump();
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 8));
+      }
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(toggle.hitTestable(), findsNothing);
+      final finger = await tester.startGesture(tester.getCenter(toggle));
+      await pumpFrames(tester);
+      await finger.up();
+      await tester.pump();
+      expect(installed.switched, isEmpty);
+      await tester.tap(toggle);
+      await pumpFrames(tester);
+      expect(installed.switched, [('north-songs', false)]);
+    },
+  );
+
+  testWidgets(
+    'an arriving extension moves the actions without rebuilding their fade',
+    (tester) async {
+      await pumpShelf(
+        tester,
+        const ExtensionDetailPage(extensionId: 'north-songs'),
+        still: false,
+        size: const Size(412, 1600),
+      );
+      final toggle = find.byType(AppSwitch).first;
+      await tester.pump();
+      await pumpFrames(tester, 4);
+      final fades = find.ancestor(
+        of: toggle,
+        matching: find.byWidgetPredicate(
+          (w) => w is Opacity || w is FadeTransition,
+        ),
+      );
+      var seen = tester.widgetList<Widget>(fades).toList();
+      expect(seen, isNotEmpty);
+      final from = tester.getTopLeft(toggle).dy;
+      var replacements = 0;
+      for (var tick = 0; tick < 12; tick++) {
+        await tester.pump(const Duration(microseconds: 8333));
+        final now = tester.widgetList<Widget>(fades).toList();
+        for (final (index, fade) in now.indexed) {
+          if (index >= seen.length || !identical(fade, seen[index])) {
+            replacements++;
+          }
+        }
+        seen = now;
+      }
+      expect(tester.getTopLeft(toggle).dy, lessThan(from));
+      expect(replacements, 0);
+    },
+  );
+
+  testWidgets('an extension follows one pull and stays open on cancel', (
+    tester,
+  ) async {
+    await pumpShelf(tester, const RepoTab(), still: false);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('North Songs'));
+    await tester.pump();
+    await pumpFrames(tester);
+    final page = find.byType(ShelfExtensionPage);
+    final route = tester.widget<ShelfExtensionPage>(page).route!;
+    const point = Offset(206, 540);
+    final pull = await tester.startGesture(point);
+    await pull.moveBy(const Offset(0, 124));
+    await tester.pump();
+    final held = route.opening.value;
+    await pull.cancel();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 48));
+    final returning = route.opening.value;
+    final next = await tester.startGesture(point);
+    await next.moveBy(const Offset(0, 120));
+    await tester.pump();
+    final caught = route.opening.value;
+    await next.up();
+    await pumpFrames(tester);
+    expect(held, inExclusiveRange(.5, 1));
+    expect(returning, inExclusiveRange(held, 1));
+    expect(caught, lessThan(returning));
+    expect(page, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   group('an extension closes without a jump', () {
     Future<void> pumpList(WidgetTester tester) async {

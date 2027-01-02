@@ -15,6 +15,7 @@ void main() {
           'ready',
           'cancelled',
           'unsupported',
+          'mixer_unavailable',
           'format_unsupported',
           'dac_format_rejected',
           'dac_unsupported',
@@ -24,13 +25,31 @@ void main() {
           'android_version',
           'permission_denied',
           'permission_declined',
+          'software_volume_dsd',
+          'software_volume_failed',
+          'volume_unavailable',
         ])
           usbOutputStatusLabel(l10n, UsbAudioStatus(reason: reason)),
       ];
-      expect(labels.toSet(), hasLength(14));
+      expect(labels.toSet(), hasLength(18));
       expect(
         usbOutputStatusLabel(l10n, const UsbAudioStatus(reason: 'active')),
         l10n.usbBitPerfectFallback,
+      );
+      // The way out is named as the page names it.
+      expect(
+        usbOutputStatusLabel(
+          l10n,
+          const UsbAudioStatus(reason: 'mixer_unavailable'),
+        ),
+        contains(l10n.outputUsbDirect),
+      );
+      expect(
+        usbOutputStatusLabel(
+          l10n,
+          const UsbAudioStatus(reason: 'route_changed', detail: 'unplugged'),
+        ),
+        '${l10n.usbBitPerfectRouteChanged} (unplugged)',
       );
     });
 

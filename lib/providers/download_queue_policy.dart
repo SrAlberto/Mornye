@@ -49,6 +49,48 @@ bool canStartForegroundDownloadForLifecycle(AppLifecycleState? lifecycleState) {
   return lifecycleState == AppLifecycleState.resumed;
 }
 
+/// Keeps Android's download service alive while the queue checks SAF and
+/// resolves the first track. Only the worker that takes over may stop it.
+class AndroidDownloadPreparation {
+  AndroidDownloadPreparation({required this.isRunning});
+
+  final Future<bool> Function() isRunning;
+  bool _holdingService = false;
+
+  bool get holdingService => _holdingService;
+
+  Future<void> run({
+    required AppLifecycleState? lifecycle,
+    required Future<void> Function() start,
+    required Future<void> Function() prepare,
+    required Future<void> Function() stop,
+  }) async {
+    if (!canStartForegroundDownloadForLifecycle(lifecycle)) return;
+    await start();
+    _holdingService = true;
+    try {
+      await prepare();
+    } finally {
+      if (_holdingService) {
+        _holdingService = false;
+        await stop();
+      }
+    }
+  }
+
+  Future<bool> canContinue(AppLifecycleState? lifecycle) async {
+    if (canStartForegroundDownloadForLifecycle(lifecycle)) return true;
+    if (!_holdingService ||
+        lifecycle == null ||
+        lifecycle == AppLifecycleState.detached) {
+      return false;
+    }
+    return isRunning();
+  }
+
+  void handOff() => _holdingService = false;
+}
+
 String nativeWorkerStatusAfterSnapshotStop({
   required bool workerRunning,
   required String status,
@@ -88,12 +130,23 @@ bool isExtensionSandboxPathError(String? errorMessage) {
   return message.contains('within extension sandbox');
 }
 
+/// All native hosts reject roots and paths shared with extension storage.
+/// Keep this distinct from a failed write so the user can choose a new folder.
+const String downloadDirectoryOverlapErrorMessage =
+    'Output directory overlaps extension storage';
+
+bool isDownloadDirectoryOverlap(String? errorMessage) =>
+    errorMessage?.contains(downloadDirectoryOverlapErrorMessage) ?? false;
+
 /// Whether a backend failure means the selected destination could not be
 /// written. This intentionally stays provider-agnostic: once an output path is
 /// unwritable, trying more audio providers against that same path only wastes
 /// time and hides the actionable storage failure behind a later network error.
 bool isStorageWriteFailure({String? errorType, String? errorMessage}) {
-  if (isExtensionSandboxPathError(errorMessage)) return false;
+  if (isExtensionSandboxPathError(errorMessage) ||
+      isDownloadDirectoryOverlap(errorMessage)) {
+    return false;
+  }
   if (errorType?.trim().toLowerCase() == 'permission') return true;
 
   final message = errorMessage?.trim().toLowerCase() ?? '';

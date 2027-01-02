@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/lock_player_look.dart';
 import 'package:mornye/models/lock_player_state.dart';
+import 'package:mornye/models/player_look.dart';
+import 'package:mornye/widgets/lock_player/lock_look_page.dart';
 import 'package:mornye/widgets/lock_player/lock_player_view.dart';
 import 'package:video_player/video_player.dart';
 
@@ -20,7 +22,19 @@ LockPlayerLabels lockPlayerLabels(AppLocalizations l10n) => LockPlayerLabels(
   unfavorite: l10n.trackOptionRemoveFromLoved,
   unlock: l10n.lockPlayerUnlock,
   position: l10n.playbackSeekBar,
+  swipeUp: l10n.lockPlayerSwipeUp,
 );
+
+/// The date as the page writes it: in short in the Mornye style, as the lock
+/// screen of an iPhone has it.
+String Function(DateTime day) lockPlayerDate(
+  String locale, {
+  required bool mornye,
+}) {
+  if (!mornye) return DateFormat.MMMMEEEEd(locale).format;
+  final short = DateFormat.MMMEd(locale);
+  return (day) => short.format(day).replaceAll(RegExp('[,،]'), '');
+}
 
 /// The lock screen player in the person's language, with the cover's video.
 class LockPlayerStage extends StatelessWidget {
@@ -30,33 +44,65 @@ class LockPlayerStage extends StatelessWidget {
     required this.lyrics,
     required this.look,
     required this.light,
+    this.own,
+    this.mornye = false,
     this.viewKey,
+    this.ownKey,
     this.film,
     this.awake = true,
     this.leftAlone = false,
+    this.picture = false,
     this.calm = false,
     this.onCommand,
     this.onUnlock,
     this.onAside,
+    this.onCustomize,
   });
 
   final LockPlayerState state;
   final LockPlayerLyrics lyrics;
   final LockPlayerLook look;
   final bool light;
+
+  /// The lock screen people put together, with the app's theme. Null for the
+  /// app's own ones.
+  final (PlayerLook, ThemeData)? own;
+  final bool mornye;
   final GlobalKey<LockPlayerViewState>? viewKey;
+  final GlobalKey<LockLookPageState>? ownKey;
 
   /// The file of the cover's video, or null.
   final String? film;
   final bool awake;
   final bool leftAlone;
+
+  /// See [LockPlayerView.picture].
+  final bool picture;
   final bool calm;
-  final void Function(LockPlayerCommand command, [int value])? onCommand;
+  final LockPlayerAction? onCommand;
   final VoidCallback? onUnlock;
   final VoidCallback? onAside;
+  final VoidCallback? onCustomize;
 
   @override
   Widget build(BuildContext context) {
+    if (own case (final own, final theme)) {
+      return LockLookPage(
+        key: ownKey,
+        look: own,
+        theme: theme,
+        state: state,
+        lyrics: lyrics,
+        awake: awake,
+        leftAlone: leftAlone,
+        calm: calm,
+        swipeSkips: look.swipeSkips,
+        onCommand: onCommand,
+        onUnlock: onUnlock,
+        onAside: onAside,
+        onCustomize: onCustomize,
+      );
+    }
     final l10n = AppLocalizations.of(context);
     final film = this.film;
     return LockPlayerView(
@@ -64,19 +110,22 @@ class LockPlayerStage extends StatelessWidget {
       state: state,
       lyrics: lyrics,
       style: look.style,
+      mornye: mornye,
       light: light,
       awake: awake,
       leftAlone: leftAlone,
+      picture: picture,
       calm: calm,
       swipeSkips: look.swipeSkips,
       film: film == null || !look.movingCovers || !awake
           ? null
           : _CoverFilm(key: ValueKey(film), path: film, plays: state.playing),
-      date: DateFormat.MMMMEEEEd(l10n.localeName).format,
+      date: lockPlayerDate(l10n.localeName, mornye: mornye),
       labels: lockPlayerLabels(l10n),
       onCommand: onCommand,
       onUnlock: onUnlock,
       onAside: onAside,
+      onCustomize: mornye ? null : onCustomize,
     );
   }
 }

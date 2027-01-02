@@ -40,7 +40,7 @@ import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/settings_form.dart' show SettingsFormPushButton;
 import 'package:mornye/widgets/settings_group.dart'
     show SettingsGroup, materialPhoneLayout, materialRefreshedLayout;
-import 'package:mornye/widgets/lyrics_provider_picker.dart';
+import 'package:mornye/widgets/lyrics_finder/lyrics_finder.dart';
 import 'package:mornye/widgets/metadata_editor_fields.dart';
 import 'package:mornye/widgets/metadata_text_field.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
@@ -103,6 +103,7 @@ class EditMetadataSheet extends StatefulWidget {
             useRootNavigator: true,
             isScrollControlled: true,
             dialogSize: AppDialogSize.wide,
+            mornyeSolid: true,
             builder: (_) => editor,
           );
     final write = work.write;
@@ -137,6 +138,22 @@ class _SaveWorkScope extends InheritedWidget {
   bool updateShouldNotify(_SaveWorkScope oldWidget) => false;
 }
 
+/// Keep the open section when the list recycles a row. Its disclosure and
+/// search choices do not change the rest of the editor.
+class _EditorSection extends ChangeNotifier {
+  bool expanded = false;
+
+  void toggle() {
+    expanded = !expanded;
+    notifyListeners();
+  }
+
+  void update(VoidCallback change) {
+    change();
+    notifyListeners();
+  }
+}
+
 class _EditMetadataSheetState extends State<EditMetadataSheet> {
   static const _coverResizeDimensions = <int>[500, 1000, 1500, 2000, 3000];
 
@@ -144,8 +161,8 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
   final _covers = MetadataCoverResources();
   late final _persistence = MetadataPersistenceService(covers: _covers);
   final _autofill = MetadataAutofillService();
-  bool _showAdvanced = false;
-  bool _showAutoFill = false;
+  final _advanced = _EditorSection();
+  final _autoFill = _EditorSection();
   bool _fetching = false;
   String? _selectedCoverPath;
   String? _selectedCoverTempDir;
@@ -357,21 +374,21 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
       _showSheetSnackBar(context.l10n.lyricsPickerNeedsTitle);
       return;
     }
-    // The backend's provider list follows the lyrics settings.
-    await ProviderScope.containerOf(
+    final path = widget.filePath;
+    final found = await showLyricsFinder(
       context,
-      listen: false,
-    ).read(settingsProvider.notifier).syncLyricsSettingsToBackend();
-    if (!mounted) return;
-    final lyrics = await showLyricsProviderPicker(
-      context,
-      title: title,
-      artist: artist,
-      spotifyId: widget.sourceTrackId ?? '',
-      durationMs: widget.durationMs,
+      LyricsFinderSong(
+        title: title,
+        artist: artist,
+        spotifyId: widget.sourceTrackId ?? '',
+        durationMs: widget.durationMs,
+        row: (id: path, path: path),
+      ),
+      saves: false,
+      syncSettings: true,
     );
-    if (!mounted || lyrics == null) return;
-    _form['lyrics']!.text = lyrics;
+    if (!mounted || found == null) return;
+    _form['lyrics']!.text = found.text;
   }
 
   bool _hasValue(String? value) => value != null && value.trim().isNotEmpty;
@@ -422,6 +439,8 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
   @override
   void dispose() {
     _textChanges.removeListener(_syncFormChanges);
+    _advanced.dispose();
+    _autoFill.dispose();
     _formChanged.dispose();
     _sheetSize.dispose();
     // A save goes on without the editor and still reads the chosen cover.
@@ -623,7 +642,10 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                 children: [
                   if (widget.saveTags == null) ...[
                     _buildCoverEditor(cs),
-                    _buildAutoFillSection(cs),
+                    ListenableBuilder(
+                      listenable: _autoFill,
+                      builder: (context, _) => _buildAutoFillSection(cs),
+                    ),
                   ],
                   MetadataEditorSectionCard(
                     colorScheme: widget.colorScheme,
@@ -719,6 +741,7 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                         cs,
                         context.l10n.trackLyrics,
                         _form['lyrics']!,
+                        mornyeLabel: false,
                         maxLines: 8,
                         keyboard: TextInputType.multiline,
                       ),
@@ -777,63 +800,68 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                         ),
                     ],
                   ),
-                  MetadataEditorSectionCard(
-                    colorScheme: widget.colorScheme,
-                    icon: Icons.tune,
-                    title: context.l10n.editMetadataAdvanced,
-                    onHeaderTap: () =>
-                        setState(() => _showAdvanced = !_showAdvanced),
-                    expanded: _showAdvanced,
-                    children: [
-                      if (_showAdvanced) ...[
-                        MetadataTextField(
-                          cs,
-                          context.l10n.editMetadataFieldLabel,
-                          _form['label']!,
-                        ),
-                        MetadataTextField(
-                          cs,
-                          context.l10n.editMetadataFieldCopyright,
-                          _form['copyright']!,
-                        ),
-                        MetadataTextField(
-                          cs,
-                          context.l10n.editMetadataFieldComposer,
-                          _form['composer']!,
-                        ),
-                        MetadataTextField(
-                          cs,
-                          context.l10n.trackAlbumType,
-                          _form['album_type']!,
-                          hint: context.l10n.editMetadataFieldAlbumTypeHint,
-                        ),
-                        MetadataEditorSwitchField(
-                          colorScheme: widget.colorScheme,
-                          label: context.l10n.editMetadataFieldExplicit,
-                          subtitle: context.l10n.editMetadataFieldExplicitHint,
-                          value: _form.explicit,
-                          onChanged: (value) =>
-                              _setState(() => _form.explicit = value),
-                        ),
-                        MetadataTextField(
-                          cs,
-                          context.l10n.editMetadataFieldUpc,
-                          _form['upc']!,
-                          hint: context.l10n.editMetadataFieldUpcHint,
-                          keyboard: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                            LengthLimitingTextInputFormatter(18),
-                          ],
-                        ),
-                        MetadataTextField(
-                          cs,
-                          context.l10n.editMetadataFieldComment,
-                          _form['comment']!,
-                          maxLines: 3,
-                        ),
+                  ListenableBuilder(
+                    listenable: _advanced,
+                    builder: (context, _) => MetadataEditorSectionCard(
+                      colorScheme: widget.colorScheme,
+                      icon: Icons.tune,
+                      title: context.l10n.editMetadataAdvanced,
+                      onHeaderTap: _advanced.toggle,
+                      expanded: _advanced.expanded,
+                      children: [
+                        if (_advanced.expanded) ...[
+                          MetadataTextField(
+                            cs,
+                            context.l10n.editMetadataFieldLabel,
+                            _form['label']!,
+                          ),
+                          MetadataTextField(
+                            cs,
+                            context.l10n.editMetadataFieldCopyright,
+                            _form['copyright']!,
+                          ),
+                          MetadataTextField(
+                            cs,
+                            context.l10n.editMetadataFieldComposer,
+                            _form['composer']!,
+                          ),
+                          MetadataTextField(
+                            cs,
+                            context.l10n.trackAlbumType,
+                            _form['album_type']!,
+                            hint: context.l10n.editMetadataFieldAlbumTypeHint,
+                          ),
+                          MetadataEditorSwitchField(
+                            colorScheme: widget.colorScheme,
+                            label: context.l10n.editMetadataFieldExplicit,
+                            subtitle:
+                                context.l10n.editMetadataFieldExplicitHint,
+                            value: _form.explicit,
+                            onChanged: (value) {
+                              _advanced.update(() => _form.explicit = value);
+                              _syncFormChanges();
+                            },
+                          ),
+                          MetadataTextField(
+                            cs,
+                            context.l10n.editMetadataFieldUpc,
+                            _form['upc']!,
+                            hint: context.l10n.editMetadataFieldUpcHint,
+                            keyboard: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(18),
+                            ],
+                          ),
+                          MetadataTextField(
+                            cs,
+                            context.l10n.editMetadataFieldComment,
+                            _form['comment']!,
+                            maxLines: 3,
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ],
               ),

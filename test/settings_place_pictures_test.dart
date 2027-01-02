@@ -1,9 +1,14 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/models/playback_output.dart';
+import 'package:mornye/models/lock_look_ready.dart';
+import 'package:mornye/models/player_look.dart';
+import 'package:mornye/models/player_look_ready.dart';
 import 'package:mornye/screens/settings/places/pictures/picture_canvas.dart';
 import 'package:mornye/screens/settings/places/pictures/picture_type.dart';
 import 'package:mornye/screens/settings/places/pictures/place_pictures.dart';
@@ -14,6 +19,7 @@ import 'package:mornye/utils/raster_snapshots.dart';
 PictureLook _look({
   Brightness brightness = Brightness.dark,
   bool computer = false,
+  bool tablet = false,
   bool still = false,
   double pixelRatio = 1,
   TextDirection direction = TextDirection.ltr,
@@ -24,14 +30,22 @@ PictureLook _look({
   ),
   fontFamily: null,
   computer: computer,
-  tablet: false,
+  tablet: tablet,
   still: still,
   textDirection: direction,
   pixelRatio: pixelRatio,
 );
 
 // Not const, so that two of them are equal by value only.
-PictureFacts _facts({double mix = .5}) => PictureFacts(
+PictureFacts _facts({
+  double mix = .5,
+  PlayerLook? player,
+  PlayerLook? lockLook,
+  bool coverWhole = false,
+}) => PictureFacts(
+  player: player,
+  lockLook: lockLook,
+  coverWhole: coverWhole,
   songs: [
     for (var i = 0; i < 5; i++)
       PictureSong(title: 'Song $i', artist: 'Artist $i', album: 'Album'),
@@ -378,6 +392,89 @@ void main() {
     });
   }
 
+  for (final computer in const [false, true]) {
+    final where = computer ? 'a computer' : 'a phone';
+    test('every player people can choose is drawn on $where', () {
+      final pictures = PlacePictures()
+        ..look = _look(computer: computer, pixelRatio: 2)
+        ..facts = _facts();
+      final open = <ui.Image>{};
+      final (made, freed) = (ui.Image.onCreate, ui.Image.onDispose);
+      ui.Image.onCreate = (image) {
+        made?.call(image);
+        if (image.width > 300) open.add(image);
+      };
+      ui.Image.onDispose = (image) {
+        freed?.call(image);
+        open.remove(image);
+      };
+      int images() {
+        final canvas = TestRecordingCanvas();
+        pictures.paint(
+          canvas,
+          SettingsPart.player,
+          const Rect.fromLTWH(0, 0, 380, 226),
+          open: 1,
+          ground: Colors.black,
+          onGround: Colors.white,
+        );
+        return canvas.invocations
+            .where((call) => call.invocation.memberName == #drawImageRect)
+            .length;
+      }
+
+      try {
+        expect(images(), 0);
+        for (final look in readyPlayerLooks) {
+          if (look.isClassic) continue;
+          final first = pictures.facts.player == null;
+          pictures.facts = _facts(player: look);
+          var most = images();
+          expect(pictures.isSettling, isTrue, reason: look.id);
+          for (var i = 0; i < 600 && pictures.isSettling; i++) {
+            pictures.step(1 / 60);
+            most = math.max(most, images());
+          }
+          expect(pictures.isSettling, isFalse, reason: look.id);
+          // The one before it is gone, and its images with the next change.
+          final rest = images();
+          expect(rest, greaterThan(0), reason: look.id);
+          expect(rest, first ? most : lessThan(most), reason: look.id);
+          expect(open.length, lessThanOrEqualTo(4), reason: look.id);
+        }
+        pictures.dispose();
+        expect(open, isEmpty);
+      } finally {
+        ui.Image.onCreate = made;
+        ui.Image.onDispose = freed;
+      }
+    });
+  }
+
+  for (final where in const ['a phone', 'a tablet', 'a computer']) {
+    test('the lock screen people chose is drawn on $where', () async {
+      await initializeDateFormatting('en');
+      final pictures = PlacePictures()
+        ..look = _look(
+          computer: where == 'a computer',
+          tablet: where == 'a tablet',
+        )
+        ..facts = _facts();
+      addTearDown(pictures.dispose);
+      _paint(pictures, SettingsPart.lock);
+      for (final look in readyLockLooks) {
+        if (lockStyleOf(look) != null) continue;
+        pictures.facts = _facts(lockLook: look);
+        expect(pictures.isSettling, isTrue, reason: look.id);
+        for (var i = 0; i < 600 && pictures.isSettling; i++) {
+          pictures.step(1 / 60);
+          _paint(pictures, SettingsPart.lock);
+        }
+        expect(pictures.isSettling, isFalse, reason: look.id);
+      }
+    });
+  }
+
   testWidgets('covers and moving words wait for a surface to rasterize', (
     tester,
   ) async {
@@ -419,6 +516,60 @@ void main() {
     expect(draw(), contains(#drawImageRect));
     expect(kit.type.movingWords(lines, 700), isNotNull);
   });
+
+  for (final (part, size) in const [
+    (SettingsPart.theme, Size(354, 162)),
+    (SettingsPart.layout, Size(172, 95)),
+    (SettingsPart.player, Size(172, 95)),
+  ]) {
+    test('${part.name} skips the hidden end of its miniature app', () async {
+      final pictures = PlacePictures()
+        ..look = _look(still: true)
+        ..facts = _facts();
+      addTearDown(pictures.dispose);
+      final room = Offset.zero & size;
+      void draw(Canvas canvas, double bottom) {
+        pictures.paint(
+          canvas,
+          part,
+          room,
+          open: 0,
+          ground: pictures.look.scheme.primaryContainer,
+          onGround: pictures.look.scheme.onPrimaryContainer,
+          visibleBottom: bottom,
+        );
+      }
+
+      int commands(double bottom) {
+        final canvas = TestRecordingCanvas();
+        draw(canvas, bottom);
+        return canvas.invocations.length;
+      }
+
+      Future<Uint8List> pixels(double clip, double bottom) async {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder)
+          ..scale(2)
+          ..clipRect(Rect.fromLTWH(0, 0, size.width, clip));
+        draw(canvas, bottom);
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(
+          (2 * size.width).ceil(),
+          (2 * clip).ceil(),
+        );
+        final data = await image.toByteData();
+        image.dispose();
+        picture.dispose();
+        return data!.buffer.asUint8List();
+      }
+
+      for (final clip in [size.height, size.height * 1.2, size.height * 1.8]) {
+        // A part sliding upward exposes more of the same miniature.
+        expect(await pixels(clip, clip), await pixels(clip, double.infinity));
+      }
+      expect(commands(size.height), lessThan(commands(double.infinity)));
+    });
+  }
 
   test('covers have the colors of the theme', () async {
     for (final seed in const [Color(0xFF6750A4), Color(0xFF2E7D32)]) {
@@ -471,6 +622,12 @@ void main() {
     expect(_facts(), _facts());
     expect(_facts().hashCode, _facts().hashCode);
     expect(_facts(), isNot(_facts(mix: .6)));
+    expect(_facts(), isNot(_facts(coverWhole: true)));
+    expect(_facts(), isNot(_facts(lockLook: readyLockLooks.last)));
+    expect(
+      _facts(lockLook: readyLockLooks.last).copyWith().lockLook,
+      readyLockLooks.last,
+    );
     expect(_facts(), isNot(const PictureFacts()));
     const words = PictureWords(home: 'Start');
     expect(_facts().copyWith(words: words).words.home, 'Start');

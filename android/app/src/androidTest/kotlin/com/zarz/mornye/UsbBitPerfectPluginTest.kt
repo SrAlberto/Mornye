@@ -1,5 +1,6 @@
 package com.zarz.mornye
 
+import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.ParcelFileDescriptor
@@ -25,6 +26,36 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class UsbBitPerfectPluginTest {
     @Test
+    fun savedPcmLevelsArePrivateAndIsolatedOnReopen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "test_usb_volume_${System.nanoTime()}"
+        val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        fun open(serial: String?) = UsbSoftwareVolume.load(prefs, 8, 12, serial)
+        try {
+            val first = open("private-serial")
+            assertNull(first.db)
+            first.select(true, false) {}
+            first.change(-64.5) {}
+            assertEquals(-64.5, open("private-serial").db)
+            assertNull(open("different-serial").db)
+            assertNull(open(null).db)
+            assertTrue(prefs.all.keys.none { it.contains("private-serial") })
+            assertTrue(UsbSoftwareVolume.mayApply(prefs.all.keys, 8, 12))
+            val unnamed = open(null)
+            unnamed.select(true, false) {}
+            unnamed.change(-1.0) {}
+            assertEquals(-48.0, open(null).db)
+            open("private-serial").select(false, false) {}
+            assertNull(open("private-serial").db)
+            assertTrue(UsbSoftwareVolume.mayApply(prefs.all.keys, 8, 12))
+            open(null).select(false, false) {}
+            assertTrue(prefs.all.isEmpty())
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
     fun directNativeBridgeRejectsNonUsbFdWithoutClosingItsOwner() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("usb-bridge-", ".bin", context.cacheDir)
@@ -39,7 +70,7 @@ class UsbBitPerfectPluginTest {
                     9, 5, 1, 0x0d, 0xc0.toByte(), 0, 1, 0, 0,
                 )
                 assertThrows(Exception::class.java) {
-                    UsbDirectOutput.open(fd.fd, descriptors, 48000u, 2u, 16u, false, false, 0u, 0u)
+                    UsbDirectOutput.open(fd.fd, descriptors, 48000u, 2u, 16u, false, false, 0u, 0u, 0u, 0u)
                 }
                 assertEquals(64L, fd.statSize)
             }
@@ -142,6 +173,11 @@ class UsbBitPerfectPluginTest {
                 assertNull(failure)
                 return value
             }
+            val profile = invoke("volumeProfile", emptyMap()) as Map<*, *>
+            assertEquals("no_usb", profile["reason"])
+            val stale = invoke("setSoftwareVolume", mapOf("deviceId" to -1, "enabled" to true)) as Map<*, *>
+            assertEquals("no_usb", stale["reason"])
+            // Merely opening USB settings must not switch the active playback engine.
             val result = invoke("prepare", mapOf("path" to "/unopened.flac", "token" to 1)) as Map<*, *>
             assertEquals(if (android.os.Build.VERSION.SDK_INT >= 34) "no_usb" else "android_version", result["reason"])
             assertNull(result["ready"])

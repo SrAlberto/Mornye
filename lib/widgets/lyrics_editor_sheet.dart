@@ -15,7 +15,6 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/lyrics_draft.dart';
-import 'package:mornye/utils/string_utils.dart';
 import 'package:mornye/widgets/app_action_button.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_icon.dart';
@@ -30,10 +29,12 @@ import 'package:mornye/widgets/discard_changes_dialog.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/expressive_button_group.dart';
 import 'package:mornye/widgets/lyrics_editor_frame.dart';
-import 'package:mornye/widgets/playback_seek_slider.dart';
+import 'package:mornye/widgets/pinned_section_sliver_list.dart';
+import 'package:mornye/widgets/sheet_playback_time.dart';
 import 'package:mornye/widgets/sheet_pages.dart';
 import 'package:mornye/widgets/settings_group.dart'
     show materialRefreshedLayout;
+import 'package:mornye/widgets/sung_line_index.dart';
 
 final _log = AppLogger('LyricsEditor');
 
@@ -124,7 +125,7 @@ class _EditorLine extends LyricsEditorLine {
   Duration? time;
 
   LyricsDraftLine get draft =>
-      base.copyWith(time: time, clearTime: time == null, text: text.text);
+      base.copyWith(time: time, clearTime: time == null, text: value);
 }
 
 class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
@@ -138,6 +139,8 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
       _track(_EditorLine(const LyricsDraftLine.blank())),
   ];
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
+  final _changedText = <_EditorLine>{};
+  bool _compareWholeDraft = false;
   int _selected = 0;
   bool _dirty = false;
   bool _saving = false;
@@ -168,10 +171,8 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
   }
 
   _EditorLine _track(_EditorLine line) {
-    line.onChanged = _markChanged;
-    line.focus.addListener(() {
-      if (line.focus.hasFocus) _select(_lines.indexOf(line));
-    });
+    line.onChanged = () => _textChanged(line);
+    line.onFocus = () => _select(_lines.indexOf(line));
     return line;
   }
 
@@ -180,13 +181,39 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
     footer: _original.footer,
     lines: [
       for (final line in _lines)
-        if (line.time != null || line.text.text.trim().isNotEmpty) line.draft,
+        if (line.time != null || line.value.trim().isNotEmpty) line.draft,
     ],
   );
 
-  void _markChanged() {
+  void _textChanged(_EditorLine line) {
     if (!mounted) return;
-    final dirty = _draft.toLrc() != _originalLrc;
+    // Until line boundaries or times change, a keystroke only changes
+    // this line's output. A paste can join or split the original rows.
+    if (_compareWholeDraft || line.value.contains('\n')) {
+      _markChanged();
+      return;
+    }
+    final base = line.base;
+    final unchanged =
+        line.value.trim() == base.text ||
+        (base.content != null &&
+            LyricsDraft(lines: [line.draft]).toLrc() ==
+                LyricsDraft(lines: [base]).toLrc());
+    if (unchanged) {
+      _changedText.remove(line);
+    } else {
+      _changedText.add(line);
+    }
+    _setDirty(_changedText.isNotEmpty);
+  }
+
+  void _markChanged() {
+    _compareWholeDraft = true;
+    _changedText.clear();
+    _setDirty(_draft.toLrc() != _originalLrc);
+  }
+
+  void _setDirty(bool dirty) {
     if (dirty != _dirty) setState(() => _dirty = dirty);
   }
 
@@ -197,8 +224,10 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
   }
 
   void _reveal(int index) {
+    final line = _lines[index];
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final context = _lines[index].key.currentContext;
+      if (!mounted || !identical(_lines[_selected], line)) return;
+      final context = line.key.currentContext;
       if (context == null || !context.mounted) return;
       // Follow the same spring as the player's lyric rows.
       final motion = AppMotion.spatialSlow(
@@ -259,7 +288,9 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
     _markChanged();
     _reveal(index + 1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) line.focus.requestFocus();
+      if (mounted && identical(_lines[_selected], line)) {
+        line.focus.requestFocus();
+      }
     });
   }
 
@@ -349,7 +380,10 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
       if ((widget.item.artist ?? '').trim().isNotEmpty) widget.item.artist!,
     ].join(' · '),
     lines: _buildLines(context),
-    footer: (actions) => _buildFooter(context, actions),
+    footer: (actions) => Consumer(
+      builder: (context, controls, _) =>
+          _buildFooter(context, controls, actions),
+    ),
     dirty: _dirty,
     saving: _saving,
     mayLeave: _mayLeave,
@@ -375,15 +409,10 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
 
   Widget _buildLines(BuildContext context) {
     final active = _editingCurrentTrack;
-    final playing = active
-        ? ref.watch(playbackPositionProvider.select(_playingLine))
-        : -1;
     final tokens = context.tokens;
     final desktop = _desktop(context);
-    return ListView.builder(
-      padding: desktop
-          ? const EdgeInsets.fromLTRB(24, 0, 24, 8)
-          : const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    final rows = lyricsEditorLines(
+      desktop: desktop,
       itemCount: _lines.length + 1,
       itemBuilder: (context, index) {
         if (index == _lines.length) {
@@ -417,10 +446,11 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
           padding: EdgeInsets.only(top: index == 0 || desktop ? 0 : 2),
           child: _LyricsEditorRow(
             line: _lines[index],
+            measurements: PinnedSectionSliverList.measurementsOf(context),
             first: index == 0,
             last: index == _lines.length - 1,
             selected: index == _selected,
-            playing: index == playing,
+            index: index,
             outOfOrder: time != null && previous != null && time < previous,
             onSelect: () => _select(index),
             onSeek: active ? () => _seekTo(index) : null,
@@ -429,54 +459,49 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
         );
       },
     );
+    // Moving the highlight must not rebuild the fields or a focused cursor.
+    return Consumer(
+      builder: (context, ref, child) {
+        final follow = TickerMode.valuesOf(context).enabled
+            ? ref.watch
+            : ref.read;
+        final playing = active
+            ? follow(playbackPositionProvider.select(_playingLine))
+            : -1;
+        return SungLineIndex(playing, child: child!);
+      },
+      child: rows,
+    );
   }
 
-  Widget _buildFooter(BuildContext context, List<Widget> actions) {
+  Widget _buildFooter(
+    BuildContext context,
+    WidgetRef controls,
+    List<Widget> actions,
+  ) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final mornye = context.isMornye;
     final controller = ref.read(musicPlayerControllerProvider);
     final active = _editingCurrentTrack;
-    final playing = active && ref.watch(playbackPlayingProvider);
+    final playing = active && controls.watch(playbackPlayingProvider);
+    void toggle() {
+      if (!mounted || !_editingCurrentTrack) return;
+      unawaited(controller.togglePlayPause(ref.read(playbackPlayingProvider)));
+    }
+
     final duration = widget.item.duration ?? Duration.zero;
     final desktop = _desktop(context);
-    final timeStyle =
-        (desktop ? theme.textTheme.bodyMedium : theme.textTheme.labelMedium)
-            ?.copyWith(
-              fontSize: desktop ? 11 : null,
-              color: scheme.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            );
+    final timeStyle = SheetPlaybackTime.timeStyle(context);
     final selectedTimed = _lines[_selected].time != null;
-    final timeline = Consumer(
-      builder: (context, ref, _) {
-        final position = active
-            ? ref.watch(playbackPositionProvider)
-            : Duration.zero;
-        return Directionality(
-          textDirection: TextDirection.ltr,
-          child: Row(
-            children: [
-              Text(formatClock(position.inSeconds), style: timeStyle),
-              Expanded(
-                child: _seekInk(
-                  context,
-                  PlaybackSeekSlider(
-                    key: ValueKey(widget.item.id),
-                    position: position,
-                    duration: active ? duration : Duration.zero,
-                    onSeek: (position) async {
-                      if (_editingCurrentTrack) await controller.seek(position);
-                    },
-                    playing: playing,
-                  ),
-                ),
-              ),
-              Text(formatClock(duration.inSeconds), style: timeStyle),
-            ],
-          ),
-        );
+    final timeline = SheetPlaybackTime(
+      songId: widget.item.id,
+      duration: duration,
+      active: active,
+      playing: playing,
+      onSeek: (position) async {
+        if (mounted && _editingCurrentTrack) await controller.seek(position);
       },
     );
 
@@ -513,9 +538,7 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
                       : CupertinoIcons.play_fill,
                   label: playing ? l10n.actionPause : l10n.tooltipPlay,
                   size: DesktopPushButton.height,
-                  onPressed: active
-                      ? () => controller.togglePlayPause(playing)
-                      : null,
+                  onPressed: active ? toggle : null,
                 ),
                 const SizedBox(width: 8),
                 nudge(
@@ -557,7 +580,7 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
     final playButton = AppIconButton.filledTonal(
       tooltip: playing ? l10n.actionPause : l10n.tooltipPlay,
       isSelected: playing,
-      onPressed: active ? () => controller.togglePlayPause(playing) : null,
+      onPressed: active ? toggle : null,
       icon: AppIcon.adaptive(
         mornye ? CupertinoIcons.play_fill : Icons.play_arrow,
       ),
@@ -661,19 +684,6 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
   static bool _desktop(BuildContext context) =>
       context.isMornye && isDesktopPlatform;
 
-  /// Mornye's seek bar is white for the player: here it takes the sheet's ink.
-  Widget _seekInk(BuildContext context, Widget slider) {
-    if (!context.isMornye) return slider;
-    final ink = Theme.of(context).colorScheme.onSurface;
-    return SliderTheme(
-      data: SliderTheme.of(context).copyWith(
-        activeTrackColor: ink,
-        inactiveTrackColor: ink.withValues(alpha: 0.12),
-      ),
-      child: slider,
-    );
-  }
-
   Widget _textAction(
     BuildContext context, {
     required IconData icon,
@@ -701,10 +711,11 @@ class _LyricsEditorSheetState extends ConsumerState<LyricsEditorSheet> {
 class _LyricsEditorRow extends StatelessWidget {
   const _LyricsEditorRow({
     required this.line,
+    required this.measurements,
     required this.first,
     required this.last,
     required this.selected,
-    required this.playing,
+    required this.index,
     required this.outOfOrder,
     required this.onSelect,
     required this.onSeek,
@@ -712,27 +723,38 @@ class _LyricsEditorRow extends StatelessWidget {
   });
 
   final _EditorLine line;
+  final PinnedRowMeasurements? measurements;
   final bool first;
   final bool last;
   final bool selected;
-  final bool playing;
+  final int index;
   final bool outOfOrder;
   final VoidCallback onSelect;
   final VoidCallback? onSeek;
   final ValueChanged<Offset> onMenu;
 
   @override
-  Widget build(BuildContext context) => DesktopContextMenuRegion(
-    onContextMenu: onMenu,
-    child: buildLyricsEditorRow(
-      context,
-      first: first,
-      last: last,
-      selected: selected,
-      onTap: onSelect,
-      content: _content,
-    ),
-  );
+  Widget build(BuildContext context) {
+    if (measurements != null) {
+      return _content(context, Theme.of(context).colorScheme.onSurface);
+    }
+    return DesktopContextMenuRegion(
+      onContextMenu: onMenu,
+      child: buildLyricsEditorRow(
+        context,
+        first: first,
+        last: last,
+        selected: selected,
+        onTap: onSelect,
+        content: _content,
+      ),
+    );
+  }
+
+  Widget _menu(Widget Function(BuildContext) build) {
+    Widget menu() => Builder(builder: build);
+    return measurements?.reuse(#lineMenu, menu) ?? menu();
+  }
 
   Widget _content(BuildContext context, Color onFill) {
     final l10n = context.l10n;
@@ -750,7 +772,12 @@ class _LyricsEditorRow extends StatelessWidget {
         ? timeLabel
         : l10n.lyricsEditPlayFrom(timeLabel);
     final field = Expanded(
-      child: line.field(context, onFill, hint: l10n.lyricsEditLineHint),
+      child: line.field(
+        context,
+        onFill,
+        hint: l10n.lyricsEditLineHint,
+        measurements: measurements,
+      ),
     );
 
     if (mornye && isDesktopPlatform) {
@@ -778,23 +805,31 @@ class _LyricsEditorRow extends StatelessWidget {
                       padding: const EdgeInsetsDirectional.only(start: 8),
                       child: ExcludeSemantics(
                         excluding: time == null,
-                        child: Text(
-                          timeLabel,
-                          style: TextStyle(
-                            fontFamily: family,
-                            fontSize: 11,
-                            fontWeight: playing
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            color: outOfOrder
-                                ? red
-                                : playing
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant.withValues(
-                                    alpha: time == null ? 0.6 : 1,
-                                  ),
-                          ),
+                        child: Builder(
+                          builder: (context) {
+                            final playing =
+                                SungLineIndex.of(context, index) == index;
+                            return Text(
+                              timeLabel,
+                              style: TextStyle(
+                                fontFamily: family,
+                                fontSize: 11,
+                                fontWeight: playing
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: outOfOrder
+                                    ? red
+                                    : playing
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant.withValues(
+                                        alpha: time == null ? 0.6 : 1,
+                                      ),
+                              ),
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -803,8 +838,8 @@ class _LyricsEditorRow extends StatelessWidget {
               ),
             ),
             field,
-            Builder(
-              builder: (buttonContext) => Tooltip(
+            _menu(
+              (buttonContext) => Tooltip(
                 message: l10n.lyricsEditLineActions,
                 child: DesktopGlyphButton(
                   icon: CupertinoIcons.ellipsis,
@@ -821,79 +856,88 @@ class _LyricsEditorRow extends StatelessWidget {
       );
     }
 
-    Widget timeChip(double play) => Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: time != null,
-        label: time == null ? l10n.lyricsEditNoTime : null,
-        child: Material(
-          color: switch (play) {
-            0.0 => Colors.transparent,
-            1.0 => scheme.primaryContainer,
-            _ => scheme.primaryContainer.withValues(
-              alpha: scheme.primaryContainer.a * play,
-            ),
-          },
-          shape: const StadiumBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: time == null || onSeek == null ? onSelect : onSeek,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: tokens.minTouchTarget,
-                minWidth: 88,
-              ),
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: ExcludeSemantics(
-                    excluding: time == null,
-                    child: Text(
-                      timeLabel,
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: outOfOrder
-                            ? scheme.error
-                            : switch (play) {
-                                1.0 => scheme.onPrimaryContainer,
-                                0.0 =>
-                                  time == null
-                                      ? onFill.withValues(alpha: 0.6)
-                                      : onFill,
-                                _ => Color.lerp(
-                                  time == null
-                                      ? onFill.withValues(alpha: 0.6)
-                                      : onFill,
-                                  scheme.onPrimaryContainer,
-                                  play,
-                                ),
-                              },
-                      ),
-                    ),
-                  ),
+    Widget timeChip(double play) {
+      final stamp = ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: tokens.minTouchTarget,
+          minWidth: 88,
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: ExcludeSemantics(
+              excluding: time == null,
+              child: Text(
+                timeLabel,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: outOfOrder
+                      ? scheme.error
+                      : switch (play) {
+                          1.0 => scheme.onPrimaryContainer,
+                          0.0 =>
+                            time == null
+                                ? onFill.withValues(alpha: 0.6)
+                                : onFill,
+                          _ => Color.lerp(
+                            time == null
+                                ? onFill.withValues(alpha: 0.6)
+                                : onFill,
+                            scheme.onPrimaryContainer,
+                            play,
+                          ),
+                        },
                 ),
               ),
             ),
           ),
         ),
-      ),
-    );
-
-    final Widget chip;
-    if (materialRefreshedLayout(context)) {
-      final motion = AppMotion.effectsFast(
-        context,
-        const AppMotionSpec(Duration.zero, Curves.linear),
       );
-      chip = TweenAnimationBuilder<double>(
-        tween: Tween(end: playing ? 1 : 0),
-        duration: motion.duration,
-        curve: motion.curve,
-        builder: (context, play, _) => timeChip(play),
+      if (measurements != null) return stamp;
+      return Tooltip(
+        message: tooltip,
+        child: Semantics(
+          button: time != null,
+          label: time == null ? l10n.lyricsEditNoTime : null,
+          child: Material(
+            color: switch (play) {
+              0.0 => Colors.transparent,
+              1.0 => scheme.primaryContainer,
+              _ => scheme.primaryContainer.withValues(
+                alpha: scheme.primaryContainer.a * play,
+              ),
+            },
+            shape: const StadiumBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: time == null || onSeek == null ? onSelect : onSeek,
+              child: stamp,
+            ),
+          ),
+        ),
       );
-    } else {
-      chip = timeChip(playing ? 1 : 0);
     }
+
+    final chip = measurements != null
+        ? timeChip(0)
+        : Builder(
+            builder: (context) {
+              final playing = SungLineIndex.of(context, index) == index;
+              if (!materialRefreshedLayout(context)) {
+                return timeChip(playing ? 1 : 0);
+              }
+              final motion = AppMotion.effectsFast(
+                context,
+                const AppMotionSpec(Duration.zero, Curves.linear),
+              );
+              return TweenAnimationBuilder<double>(
+                tween: Tween(end: playing ? 1 : 0),
+                duration: motion.duration,
+                curve: motion.curve,
+                builder: (context, play, _) => timeChip(play),
+              );
+            },
+          );
     return Padding(
       padding: const EdgeInsetsDirectional.fromSTEB(4, 2, 0, 2),
       child: Row(
@@ -901,8 +945,8 @@ class _LyricsEditorRow extends StatelessWidget {
           chip,
           const SizedBox(width: 4),
           field,
-          Builder(
-            builder: (buttonContext) => AppIconButton(
+          _menu(
+            (buttonContext) => AppIconButton(
               tooltip: l10n.lyricsEditLineActions,
               color: onFill.withValues(alpha: 0.8),
               onPressed: () => onMenu(

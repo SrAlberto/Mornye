@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -211,6 +213,40 @@ void main() {
     expect(tester.binding.hasScheduledFrame, isFalse);
   });
 
+  for (final hz in [60, 120]) {
+    testWidgets('the cover arriving a tick late keeps the opening at $hz Hz', (
+      tester,
+    ) async {
+      await _pump(tester);
+      tester.view.display.refreshRate = hz.toDouble();
+      addTearDown(tester.view.display.resetRefreshRate);
+      final tick = SteadyStartTicks.frameForRate(hz.toDouble());
+      Future<double> firstMove(int ticks) async {
+        await tester.tap(find.text('card 6'));
+        await tester.pump();
+        final ready = Completer<void>();
+        (_top()! as MaterialCardPageRoute<void>).holdStart(ready.future);
+        await tester.pump();
+        final start = _pageRect(tester);
+        await tester.pump(tick);
+        expect(_pageRect(tester), start);
+        ready.complete();
+        await tester.idle();
+        await tester.pump(tick * ticks);
+        final delta = start.top - _pageRect(tester).top;
+        await tester.pumpAndSettle(tick);
+        _navigator.currentState!.pop();
+        await tester.pumpAndSettle(tick);
+        return delta;
+      }
+
+      final regular = await firstMove(1);
+      final delayed = await firstMove(2);
+      expect(regular, greaterThan(0));
+      expect(delayed, moreOrLessEquals(regular, epsilon: 0.01));
+    });
+  }
+
   testWidgets('the opening keeps its stride across a missed frame at 120 Hz', (
     tester,
   ) async {
@@ -232,6 +268,36 @@ void main() {
     await tester.pump(tick * 4);
     final interrupted = _pageRect(tester);
     expect(start.top - interrupted.top, inExclusiveRange(0, 2 * stride));
+    _navigator.currentState!.pop();
+    await tester.pump();
+    expect(_pageRect(tester), interrupted);
+    await tester.pumpAndSettle(tick);
+    expect(find.byKey(_page), findsNothing);
+  });
+
+  testWidgets('a cold card stays in reach across a long foreground hitch', (
+    tester,
+  ) async {
+    await _pump(tester);
+    tester.view.display.refreshRate = 120;
+    addTearDown(tester.view.display.resetRefreshRate);
+    await tester.tap(find.text('card 6'));
+    await tester.pump();
+    await tester.pump();
+    // Replay the first Lyrics visit at 120 Hz on a regular Material card.
+    // The longest gap came as the card approached its fastest motion.
+    for (final us in [16667, 33333, 58334, 33333]) {
+      await tester.pump(Duration(microseconds: us));
+    }
+    final before = _pageRect(tester).top;
+    const tick = Duration(microseconds: 8333);
+    await tester.pump(tick);
+    final start = _pageRect(tester).top;
+    final stride = before - start;
+    expect(stride, greaterThan(0));
+    await tester.pump(const Duration(microseconds: 116673));
+    final interrupted = _pageRect(tester);
+    expect(start - interrupted.top, inExclusiveRange(0, 2 * stride));
     _navigator.currentState!.pop();
     await tester.pump();
     expect(_pageRect(tester), interrupted);
@@ -286,6 +352,35 @@ void main() {
     await tester.tap(find.text('card 1'));
     await tester.pumpAndSettle();
     expect(find.text('album 1'), findsOneWidget);
+  });
+
+  testWidgets('a slow predictive pull never sticks on an album card', (
+    tester,
+  ) async {
+    _observeBackSwipe();
+    await _pump(tester);
+    await tester.tap(find.text('card 0'));
+    await tester.pumpAndSettle();
+    final full = _pageRect(tester);
+    await _gesture(tester, 'startBackGesture', 0);
+    final frames = <Rect>[];
+    for (var i = 1; i <= 120; i++) {
+      await _gesture(tester, 'updateBackGestureProgress', i / 120);
+      await tester.pump(const Duration(microseconds: 8333));
+      frames.add(_pageRect(tester));
+    }
+    await _gesture(tester, 'cancelBackGesture');
+    await tester.pumpAndSettle();
+    expect(_pageRect(tester), full);
+
+    final shrink = (full.width - frames.last.width) / frames.length;
+    expect(shrink, greaterThan(0));
+    for (var i = 1; i < frames.length; i++) {
+      final now = frames[i];
+      final before = frames[i - 1];
+      expect(now.left, greaterThan(before.left), reason: 'step $i');
+      expect(before.width - now.width, closeTo(shrink, .001));
+    }
   });
 
   testWidgets('Back during a cancelled swipe leaves from the returning page', (

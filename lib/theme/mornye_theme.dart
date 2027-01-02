@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/models/theme_settings.dart';
 import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_touch_ink.dart';
 import 'package:mornye/theme/page_transitions.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/desktop/desktop_push_button.dart'
@@ -10,6 +11,9 @@ import 'package:mornye/widgets/desktop/desktop_push_button.dart'
 import 'package:mornye/widgets/mornye_page_sheet.dart'
     show MornyePageSheetScope, mornyePageSheetColor;
 import 'package:mornye/widgets/settings_form.dart' show MornyeSettingsForm;
+
+/// Buttons answer a press by themselves and take no row's light.
+const _plainPress = ButtonStyle(splashFactory: NoSplash.splashFactory);
 
 /// Flutter counterpart of Mornye's iPhone visual system. Reference values come
 /// from AccentColor.colorset, Components.swift, PlayerViews.swift and Motion.md
@@ -56,13 +60,12 @@ class MornyeTheme extends ThemeExtension<MornyeTheme> {
   static Color controlFill(BuildContext context, {bool enabled = true}) {
     final theme = Theme.of(context);
     return theme.colorScheme.onSurface.withValues(
-      alpha: !enabled
-          ? 0.04
-          : theme.brightness == Brightness.dark
-          ? 0.10
-          : 0.07,
+      alpha: enabled ? _fillOpacity(theme.brightness) : 0.04,
     );
   }
+
+  static double _fillOpacity(Brightness brightness) =>
+      brightness == Brightness.dark ? 0.10 : 0.07;
 
   /// Separators blend with their group, keeping definition on pages and sheets.
   static Color metadataDividerColor(BuildContext context) {
@@ -71,6 +74,10 @@ class MornyeTheme extends ThemeExtension<MornyeTheme> {
       alpha: theme.brightness == Brightness.dark ? 0.14 : 0.17,
     );
   }
+
+  /// The glyph of a warning: system orange, not a tone of the accent.
+  static Color warningColor(BuildContext context) =>
+      CupertinoDynamicColor.resolve(CupertinoColors.systemOrange, context);
 
   static double chromeOpacity(BuildContext context) {
     final theme = Theme.of(context);
@@ -109,6 +116,11 @@ class MornyeTheme extends ThemeExtension<MornyeTheme> {
     if (!dark && accent == MornyeAccent.blue) return const Color(0xff0071e3);
     return dark ? color.darkColor : color.highContrastColor;
   }
+
+  /// Labels on a [fill]: white like Apple's while it keeps 3:1. The orange,
+  /// green and teal of a dark page are too light for it and take black.
+  static Color _labelOn(Color fill) =>
+      fill.computeLuminance() <= 0.3 ? Colors.white : Colors.black;
 
   static final tokens = AppTokens.standard.copyWith(
     radiusBadge: 5,
@@ -303,21 +315,23 @@ class MornyeTheme extends ThemeExtension<MornyeTheme> {
         ? const Color(0xff1c1c1e)
         : const Color(0xfff2f2f7);
     final secondary = dark ? const Color(0xff98989f) : const Color(0xff6c6c70);
+    // The red of its menus and alerts, not the seed's salmon.
+    final error = dark
+        ? CupertinoColors.systemRed.darkColor
+        : CupertinoColors.systemRed.highContrastColor;
     final scheme =
         ColorScheme.fromSeed(
           seedColor: accent,
           brightness: brightness,
         ).copyWith(
           primary: accent,
-          onPrimary: accent.computeLuminance() < 0.179
-              ? Colors.white
-              : Colors.black,
+          onPrimary: _labelOn(accent),
+          error: error,
+          onError: _labelOn(error),
           primaryContainer: grouped,
           onPrimaryContainer: accent,
           secondary: accent,
-          onSecondary: accent.computeLuminance() < 0.179
-              ? Colors.white
-              : Colors.black,
+          onSecondary: _labelOn(accent),
           secondaryContainer: grouped,
           onSecondaryContainer: foreground,
           surface: surface,
@@ -364,20 +378,21 @@ class MornyeTheme extends ThemeExtension<MornyeTheme> {
               ? type.navLargeTitleTextStyle.fontFamily
               : 'Inter'),
     );
+    // SF's own tracking opens these sizes up, which leaves Inter loose.
+    TextStyle heading(double size, double? tracking) => display.copyWith(
+      fontSize: size,
+      letterSpacing: display.fontFamily == 'Inter' ? -0.02 * size : tracking,
+    );
     // Supply complete styles: replacing a Material role with a bare TextStyle
     // loses its system family and retains Material tracking in other roles.
     final typography = TextTheme(
-      displayLarge: display.copyWith(fontSize: 57),
-      displayMedium: display.copyWith(fontSize: 45),
-      displaySmall: display.copyWith(fontSize: 36),
-      headlineLarge: display,
-      headlineMedium: display.copyWith(fontSize: 28, letterSpacing: 0.36),
-      headlineSmall: display.copyWith(fontSize: 22, letterSpacing: 0.35),
-      titleLarge: display.copyWith(
-        fontSize: 20,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 0.38,
-      ),
+      displayLarge: heading(57, null),
+      displayMedium: heading(45, null),
+      displaySmall: heading(36, null),
+      headlineLarge: heading(34, null),
+      headlineMedium: heading(28, 0.36),
+      headlineSmall: heading(22, 0.35),
+      titleLarge: heading(20, 0.38).copyWith(fontWeight: FontWeight.w600),
       titleMedium: text.copyWith(fontWeight: FontWeight.w500),
       titleSmall: text.copyWith(
         fontSize: 15,
@@ -410,7 +425,15 @@ class MornyeTheme extends ThemeExtension<MornyeTheme> {
       colorScheme: scheme,
       scaffoldBackgroundColor: surface,
       fontFamily: text.fontFamily,
-      splashFactory: NoSplash.splashFactory,
+      // A finger lights a row at once; the plain highlight takes 200 ms.
+      splashFactory: isDesktopPlatform
+          ? NoSplash.splashFactory
+          : MornyeTouchInk.splashFactory,
+      splashColor: isDesktopPlatform
+          ? null
+          : scheme.onSurface.withValues(alpha: _fillOpacity(brightness)),
+      highlightColor: isDesktopPlatform ? null : Colors.transparent,
+      iconButtonTheme: const IconButtonThemeData(style: _plainPress),
       extensions: <ThemeExtension<dynamic>>[
         MornyeTheme(
           accent: selectedAccent,
@@ -467,13 +490,13 @@ class MornyeTheme extends ThemeExtension<MornyeTheme> {
         style: FilledButton.styleFrom(
           shape: controlShape,
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
-        ),
+        ).merge(_plainPress),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(shape: controlShape),
+        style: TextButton.styleFrom(shape: controlShape).merge(_plainPress),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(shape: controlShape),
+        style: OutlinedButton.styleFrom(shape: controlShape).merge(_plainPress),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
@@ -727,6 +750,8 @@ class MornyeSettingsTheme extends StatelessWidget {
         colorScheme: theme.colorScheme.copyWith(
           surface: background,
           surfaceContainer: group,
+          // The usual line vanishes on a sheet's lighter groups.
+          outlineVariant: dark && inSheet ? const Color(0xff4a4a4d) : null,
         ),
         appBarTheme: theme.appBarTheme.copyWith(backgroundColor: background),
       ),

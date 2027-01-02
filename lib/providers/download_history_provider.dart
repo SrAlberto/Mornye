@@ -12,6 +12,7 @@ import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/download_file_recovery.dart';
 import 'package:mornye/services/history_maintenance.dart';
+import 'package:mornye/services/network_storage_service.dart';
 import 'package:mornye/services/source_metadata_events.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/file_access.dart';
@@ -33,6 +34,7 @@ class _HistoryInspection {
   _HistoryInspection({this.recoverMovedFiles = false});
 
   final bool recoverMovedFiles;
+  final unreachableShares = <String>{};
   final missing = <String>{};
   late final _destination = DownloadFileRecovery.instance.destination(
     batch: true,
@@ -40,7 +42,10 @@ class _HistoryInspection {
   final originals = <String, Map<String, dynamic>>{};
   final repairs = <String, HistoryPathRepair>{};
 
-  Future<bool> findMoved(Map<String, dynamic> entry) async {
+  Future<bool> findMoved(
+    Map<String, dynamic> entry, {
+    String? inspectedTreeUri,
+  }) async {
     final folder = await _destination;
     if (folder == null) return false;
     final path = entry['file_path'] as String;
@@ -49,7 +54,7 @@ class _HistoryInspection {
       path,
       name: entry['saf_file_name'] as String?,
       directory: entry['saf_relative_dir'] as String?,
-      treeUri: entry['download_tree_uri'] as String?,
+      inspectedTreeUri: inspectedTreeUri,
     );
     if (repair == null) return false;
     if (repair.path != path) record(entry, repair);
@@ -179,9 +184,13 @@ String? resolvePersistedHistoryQuality({
 }
 
 class DownloadHistoryNotifier extends Notifier<DownloadHistoryState> {
-  DownloadHistoryNotifier({HistoryDatabase? database, bool? safFolders})
-    : _db = database ?? HistoryDatabase.instance,
-      _safFolders = safFolders ?? Platform.isAndroid;
+  DownloadHistoryNotifier({
+    HistoryDatabase? database,
+    bool? safFolders,
+    NetworkStorageService? networkStorage,
+  }) : _db = database ?? HistoryDatabase.instance,
+       _networkStorage = networkStorage ?? NetworkStorageService.instance,
+       _safFolders = safFolders ?? Platform.isAndroid;
 
   /// Whether downloads in picked (SAF) folders can be inspected here.
   final bool _safFolders;
@@ -209,6 +218,7 @@ class DownloadHistoryNotifier extends Notifier<DownloadHistoryState> {
       'history_audio_metadata_probed_paths_v1';
   static const _audioMetadataProbedPathsMax = 500;
   final HistoryDatabase _db;
+  final NetworkStorageService _networkStorage;
 
   /// Downloads this run of the app was the first to find missing.
   final _newSuspects = <String>{};
@@ -1075,14 +1085,31 @@ class DownloadHistoryNotifier extends Notifier<DownloadHistoryState> {
   ) async {
     final regularEntries = <Map<String, dynamic>>[];
     final safEntries = <Map<String, dynamic>>[];
+    final networkEntries = <Map<String, dynamic>>[];
 
     for (final entry in entries) {
       final filePath = (entry['file_path'] as String? ?? '').trim();
       if (filePath.isEmpty) continue;
-      if (entry['storage_mode'] == 'saf') {
+      // fileExists accepts network addresses for playback without checking
+      // the server. Never use it to infer that a converted sibling exists.
+      if (filePath.startsWith('network://')) {
+        if (inspection.recoverMovedFiles) networkEntries.add(entry);
+      } else if (entry['storage_mode'] == 'saf') {
         safEntries.add(entry);
       } else {
         regularEntries.add(entry);
+      }
+    }
+
+    if (networkEntries.isNotEmpty) {
+      final verified = await _networkStorage.findRenamedDownloads(
+        networkEntries.map((entry) => entry['file_path'] as String),
+        unreachable: inspection.unreachableShares,
+      );
+      for (final entry in networkEntries) {
+        if (verified[entry['file_path']] case final path?) {
+          inspection.record(entry, HistoryPathRepair(path));
+        }
       }
     }
 
@@ -1199,7 +1226,11 @@ class DownloadHistoryNotifier extends Notifier<DownloadHistoryState> {
           final missing = await Future.wait(
             chunk.map((entry) async {
               try {
-                return await inspection.findMoved(entry) ? null : entry;
+                final found = await inspection.findMoved(
+                  entry,
+                  inspectedTreeUri: entry['download_tree_uri'] as String?,
+                );
+                return found ? null : entry;
               } catch (error) {
                 _historyLog.w(
                   'Retaining download while its new folder is unavailable: $error',
@@ -1393,21 +1424,25 @@ class DownloadHistoryNotifier extends Notifier<DownloadHistoryState> {
     try {
       final entry = await _db.getEntryWithPath(item.id);
       if (entry == null) return null;
+      final path = entry['file_path'] as String?;
+      if (path?.trim().startsWith('network://') == true) return null;
       final inspection = _HistoryInspection();
       if (entry['storage_mode'] == 'saf') {
         // The cleanup searches the whole folder by name, too slow for a tap.
-        final stored = await storedFileState(entry['file_path'] as String?);
+        final stored = await storedFileState(path);
+        if (stored == true) return path;
         if (!await inspection.findMoved(entry) && stored == false) {
           inspection.record(entry);
         }
       } else {
         await _inspectOrphanedEntries([entry], inspection);
       }
-      await _commitInspectedHistoryChanges(
+      final committed = await _commitInspectedHistoryChanges(
         inspection,
         remove: inspection.missing,
       );
-      return inspection.repairs[item.id]?.path;
+      // The user may have deleted or replaced the row during the lookup.
+      return committed.repaired == 0 ? null : inspection.repairs[item.id]?.path;
     } catch (error) {
       _historyLog.w('Keeping a download that could not be checked: $error');
       return null;

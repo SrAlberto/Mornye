@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -35,8 +36,11 @@ import 'package:mornye/widgets/error_card.dart';
 import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/motion/grown_page_route.dart';
 import 'package:mornye/widgets/motion/material_motion_route.dart';
+import 'package:mornye/widgets/repainting_slide_transition.dart';
 import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/settings_reveal_group.dart';
+import 'package:mornye/widgets/top_bar_frost.dart';
+import 'package:mornye/widgets/transition_tap_guard.dart';
 
 part 'shelf_extension_sections.dart';
 
@@ -67,15 +71,24 @@ class ShelfExtensionPage extends ConsumerStatefulWidget {
 
 class _ShelfExtensionPageState extends ConsumerState<ShelfExtensionPage>
     with RepoActions<ShelfExtensionPage>, SingleTickerProviderStateMixin {
-  final _scroll = ScrollController();
+  late final _scroll = ScrollController(
+    initialScrollOffset: widget.route?.resume?.scroll ?? 0,
+  );
 
   /// The list beside the picture. A tablet that turns shows both for a frame.
-  final _list = ScrollController();
+  late final _list = ScrollController(
+    initialScrollOffset: widget.route?.resume?.list ?? 0,
+  );
   final _iconSlot = GlobalKey();
+  late final _rows = ControlFade(
+    _opening.drive(const OpeningRamp(ShelfRoute.coveredAt, .84)),
+  );
+  late final _buttons = ControlFade(_opening.drive(const OpeningRamp(.5, 1)));
 
   /// Seconds since the page opened, for what comes in one after another.
   late final _entrance = AnimationController(
-    vsync: this,
+    vsync: SteadyStartTicks(this, smoothGaps: true),
+    value: widget.route?.resume?.entrance,
     upperBound: 1.4,
     duration: MotionPace.duration(const Duration(milliseconds: 1400)),
   );
@@ -104,6 +117,12 @@ class _ShelfExtensionPageState extends ConsumerState<ShelfExtensionPage>
     super.initState();
     final route = widget.route;
     if (route != null) {
+      route.currentView = () => (
+        opening: _opening.value,
+        scroll: math.max(0.0, _scroll.positions.singleOrNull?.pixels ?? 0),
+        list: math.max(0.0, _list.positions.singleOrNull?.pixels ?? 0),
+        entrance: _entrance.value,
+      );
       unawaited(route.popped.whenComplete(() => _leaving = true));
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -122,13 +141,20 @@ class _ShelfExtensionPageState extends ConsumerState<ShelfExtensionPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_entrance.isCompleted &&
-        !MaterialMotionScope.allows(context, MaterialMotionTier.mid)) {
+        !MaterialMotionScope.allows(
+          context,
+          MaterialMotionTier.mid,
+          MotionArea.pages,
+        )) {
       _entrance.value = _entrance.upperBound;
     }
   }
 
   @override
   void dispose() {
+    widget.route?.currentView = null;
+    _rows.dispose();
+    _buttons.dispose();
     _entrance.dispose();
     _scroll.dispose();
     _list.dispose();
@@ -337,7 +363,7 @@ class _Unknown extends StatelessWidget {
 }
 
 /// Comes up into its place, a little after what is above it.
-class _Entering extends StatelessWidget {
+class _Entering extends StatefulWidget {
   const _Entering({
     super.key,
     required this.entrance,
@@ -350,24 +376,45 @@ class _Entering extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: entrance,
-    builder: (context, child) {
-      final along = springAt(
-        entrance.value - .08 - order * .04,
-        stiffness: 230,
-        damping: .95,
-      );
-      return Opacity(
-        opacity: (along * 1.2).clamp(0.0, 1.0),
-        child: Transform.translate(
-          offset: Offset(0, (1 - along) * 26),
-          child: child,
-        ),
-      );
-    },
-    child: child,
+  State<_Entering> createState() => _EnteringState();
+}
+
+class _EnteringState extends State<_Entering> {
+  Animation<double> get _spring => widget.entrance.drive(_Rise(widget.order));
+  late final _along = ProxyAnimation(_spring);
+  late final _fade = ControlFade(_along.drive(const OpeningRamp(0, 1 / 1.2)));
+  late final _shift = _along.drive(Tween(begin: 26.0, end: 0.0));
+
+  @override
+  void didUpdateWidget(_Entering oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.entrance != oldWidget.entrance ||
+        widget.order != oldWidget.order) {
+      _along.parent = _spring;
+    }
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    _along.parent = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _fade.fade(
+    child: RepaintingTranslation(distance: _shift, child: widget.child),
   );
+}
+
+class _Rise extends Animatable<double> {
+  const _Rise(this.order);
+
+  final int order;
+
+  @override
+  double transform(double seconds) =>
+      springAt(seconds - .08 - order * .04, stiffness: 230, damping: .95);
 }
 
 /// The page on a phone or an upright tablet: the picture on top, which gives
@@ -390,7 +437,7 @@ class _ExtensionUpright extends StatelessWidget {
     final low = padding.top + kToolbarHeight + 6;
     final side = math.max(phone ? 16.0 : 28.0, (size.width - 680) / 2);
     final pull = page._pull;
-    final rows = page._opening.drive(const OpeningRamp(.42, .84));
+    final rows = page._rows.opacity;
     final list = NotificationListener<ScrollEndNotification>(
       onNotification: (end) {
         if (end.depth == 0) {
@@ -400,12 +447,18 @@ class _ExtensionUpright extends StatelessWidget {
       },
       child: CustomScrollView(
         controller: page._scroll,
+        dragStartBehavior: pull == null
+            ? DragStartBehavior.start
+            : DragStartBehavior.down,
         physics: pull?.physics,
         slivers: [
           SliverToBoxAdapter(child: SizedBox(height: tall + 24)),
           SliverPadding(
             padding: EdgeInsets.symmetric(horizontal: side),
-            sliver: SliverList.list(children: page._sections(item)),
+            sliver: page._rows.controls(
+              sliver: true,
+              child: SliverList.list(children: page._sections(item)),
+            ),
           ),
           SliverToBoxAdapter(child: SizedBox(height: padding.bottom + 32)),
         ],
@@ -427,7 +480,7 @@ class _ExtensionUpright extends StatelessWidget {
             final open = page._opening.value;
             final scrolled = page._scroll.hasClients
                 ? page._scroll.offset
-                : 0.0;
+                : page._scroll.initialScrollOffset;
             final height = math.max(low, tall - scrolled);
             final head = Rect.fromLTWH(0, 0, size.width, height);
             final card = page.widget.route?.pictureRect;
@@ -436,13 +489,31 @@ class _ExtensionUpright extends StatelessWidget {
             final look = page.widget.route?.places.pictureLook;
             // The picture becomes a plain bar once it is a strip.
             final shows = ((height - low - 64) / 96).clamp(0.0, 1.0);
+            // The bar then frosts what passes under it, but on its way back
+            // into the picture it has the page's colour again.
+            final strip = shows == 0 ? ((1 - even) * 8).clamp(0.0, 1.0) : 1.0;
             return Stack(
               children: [
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: low,
+                  child: AbsorbPointer(
+                    child: TopBarFrost(
+                      presence: rows,
+                      amount: ((scrolled - tall + low) / TopBarFrost.ramp)
+                          .clamp(0.0, 1.0),
+                    ),
+                  ),
+                ),
                 Positioned.fromRect(
                   rect: rect,
                   child: Opacity(
                     // Into the page below only at the end of its way there.
-                    opacity: mix(look?.picture ?? 1, 1, math.min(1, even * 3)),
+                    opacity:
+                        strip *
+                        mix(look?.picture ?? 1, 1, math.min(1, even * 3)),
                     child: _Head(
                       item: item,
                       corners: BorderRadius.vertical(
@@ -458,24 +529,12 @@ class _ExtensionUpright extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (shows < 1)
-                  Positioned(
-                    top: height,
-                    left: 0,
-                    right: 0,
-                    height: 14,
-                    child: Opacity(
-                      opacity: (1 - shows) * rows.value,
-                      child: const _Veil(),
-                    ),
-                  ),
                 Positioned(
                   top: padding.top,
                   left: 0,
                   right: 0,
                   height: kToolbarHeight,
-                  child: Opacity(
-                    opacity: (open * 2 - 1).clamp(0.0, 1.0),
+                  child: page._buttons.fade(
                     child: _Bar(item: item, named: 1 - shows),
                   ),
                 ),
@@ -502,7 +561,7 @@ class _ExtensionBeside extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.paddingOf(context);
-    final rows = page._opening.drive(const OpeningRamp(.42, .84));
+    final rows = page._rows.opacity;
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = constraints.biggest;
@@ -521,7 +580,7 @@ class _ExtensionBeside extends StatelessWidget {
         final list = CustomScrollView(
           controller: page._list,
           slivers: [
-            const SliverToBoxAdapter(child: SizedBox(height: 14)),
+            SliverToBoxAdapter(child: SizedBox(height: top)),
             SliverPadding(
               padding: const EdgeInsetsDirectional.only(end: _margin),
               sliver: SliverList.list(children: page._sections(item)),
@@ -535,22 +594,17 @@ class _ExtensionBeside extends StatelessWidget {
             PositionedDirectional(
               start: _margin + wide + shelfPictureGap,
               end: 0,
-              top: top - 14,
+              top: 0,
               bottom: 0,
-              child: FadeTransition(
-                opacity: rows,
-                child: Stack(
-                  children: [
-                    Positioned.fill(child: list),
-                    const Positioned(
-                      left: 0,
-                      right: 0,
-                      top: 0,
-                      height: 14,
-                      child: _Veil(),
-                    ),
-                  ],
-                ),
+              child: page._rows.fade(child: list),
+            ),
+            PositionedDirectional(
+              start: _margin + wide + shelfPictureGap,
+              end: 0,
+              top: 0,
+              height: math.max(0, top - 8),
+              child: AbsorbPointer(
+                child: ListTopFrost(controller: page._list, presence: rows),
               ),
             ),
             AnimatedBuilder(
@@ -574,36 +628,12 @@ class _ExtensionBeside extends StatelessWidget {
               start: _margin - 8,
               top: math.max(padding.top, top - kToolbarHeight - 4),
               height: kToolbarHeight,
-              child: FadeTransition(
-                opacity: page._opening.drive(const OpeningRamp(.5, 1)),
-                child: const BarBackButton(),
-              ),
+              child: page._buttons.fade(child: const BarBackButton()),
             ),
             _FlyingIcon(page: page, item: item, under: 0),
           ],
         );
       },
-    );
-  }
-}
-
-/// Lets the rows fade away at the top of their room.
-class _Veil extends StatelessWidget {
-  const _Veil();
-
-  @override
-  Widget build(BuildContext context) {
-    final surface = Theme.of(context).colorScheme.surface;
-    return IgnorePointer(
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [surface, surface.withValues(alpha: 0)],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -650,6 +680,7 @@ class _Head extends ConsumerWidget {
         children: [
           ShelfCanvas(
             corners: corners,
+            visible: shows > 0,
             head: head,
             foot: foot * line,
             aside: aside,

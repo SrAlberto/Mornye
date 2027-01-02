@@ -35,6 +35,72 @@ Versions 4.9.7 to 5.4.0 have their notes on the
 - **Update checks**: Pre-release suffixes are compared correctly, so devices on a beta are only offered newer builds.
 - **Stability**: Includes all fixes from Mornye 5.6.0 and the Android and Windows release pipeline updates.
 
+## [5.6.7] - 2027-01-01
+
+### Added
+
+- **Mix the song yourself**: *Vocals and instruments* in the menu beside the lyrics sets how loud the singer, drums, bass and the rest play, after a download of about 80 MB.
+- **Put your own player together**: Hold the cover in the Material player, start from scratch or from one of twelve designs, then move, resize or replace any part.
+- **Put your own lock screen together**: Eleven looks and an empty page for Android and for the idle screen on computers, and you can share the player or lock screen you made as a file.
+- **Lyrics word by word**: Where lyrics only light up whole lines, Mornye can find on your device when each word is sung.
+- **Your own colors**: Pick any accent color in the Material style, and one of four palettes that decide how strong it looks.
+- **Choose your animations**: Turn on all of them on a slower device, or only the parts you like.
+- **Date added and date modified**: Two new ways to sort songs and albums in the Library.
+- **Queued songs play first**: A new switch plays the songs you add right after the current one, in the order you add them.
+- **Automatic pre-amp**: The quietest song in your Library sets the volume, so all songs sound equally loud without clipping.
+- **Software volume for Direct USB**: On Android, the slider and the volume buttons can set how loud PCM songs play, and you turn it on for each DAC separately.
+- **Android TV**: The Material style has new pages made for the remote, a player with large lyrics and an idle screen while music plays.
+- **Android Auto**: A Home tab with what you were listening to and your mixes, and *Library* and *Podcasts* start with what is new.
+- **Stereo Dolby on a USB DAC**: AC-4 and E-AC-3 reach the DAC without resampling on Android 14 or later, if your phone can decode them.
+- **Library or online album**: From a song you can now open its album in your Library or the online one.
+- **Small additions**: Love several songs at once, *Loved* in the sidebar, *Remove from statistics*, *Pause when the computer sleeps* and a *{upc}* tag for file names.
+
+### Improved
+
+- **The Mornye style is now called Cupertino**: It has a layout of its own for tablets, widgets and a lock screen, and new pages for songs, artists, *Listening statistics* and *Identify Song*.
+- **A much smaller Library database**: In a test with 5,400 songs it went from 175 MB to 21 MB, and the app opens faster.
+- **Smoother to touch**: Pages, covers, sliders and lists follow your finger, also when you stop halfway or turn back.
+- **Lyrics**: The next line moves up just before it is sung, and *Find lyrics* shows the words before you save them.
+- **A soft blur behind the top bars**: In both styles, instead of a solid bar.
+- **Previous, play and next on every wide widget**: On Android, also on phones with small cells.
+- **The small player widget in CarPlay and StandBy**: Easier to read, with a Next button.
+- **The cover stays beside the lyrics**: On tablets in the Material style.
+- **Songs identified sooner**: *Identify Song* looks for a match after three seconds.
+- **Less battery**: While you use a DAC, and while Mornye Link looks for your computer.
+- **Podcasts on Android**: Episodes now play through the app's own engine, like radio, and keep the Wi-Fi awake while they stream.
+- **Podcast links**: Links from more podcast hosts open their show when you share them with Mornye.
+
+### Fixed
+
+- **USB DAC, direct**: It no longer pauses every song after a second on some phones.
+- **Songs that stopped by themselves**: On Android, a song now plays on when its tags or lyrics are saved, when you unlock the phone and when the hi-res output fails.
+- **Downloaded songs that would not play**: Android can give a file a new ID, and Mornye now finds it again by its name and folder.
+- **Hearing aids on Android**: Two that connect as separate left and right devices keep playing in stereo.
+- **Crash on some OPPO phones**: On Android 12 to 15, the progress notification could close Mornye soon after it opened.
+- **Pixel 10 and 11, and some Sony, realme and OPPO phones**: Mornye draws in a different way there, to avoid freezes and crashes.
+- **Galaxy A11 on Android 12**: A safer playback mode avoids a crash with the equalizer.
+- **Zorin OS with NVIDIA 580**: Mornye uses Mesa where it is installed, to avoid a black window at the start.
+- **Find lyrics**: A result you save keeps its word by word timing.
+- **Download missing songs**: It keeps looking when the first album it finds has an incomplete track list.
+- **Seeking**: Opus songs from Navidrome and other servers no longer freeze the player.
+- **Loved songs**: They stay loved after a file moves or its tags change.
+- **Covers in FLAC**: Covers up to 16.7 MB are saved untouched.
+- **Downloads**: A full SD card or an error at the last step no longer leaves broken songs, and Opus, WAV and AIFF files get the right name.
+- **Download Discography**: It takes every release of the artist, not only those you scrolled to.
+- **Library**: Songs no longer show twice on Android, files on a NAS keep their place, accented names in old tags are readable, and a locked folder no longer stops the scan.
+- **Artists on Android 13 and older**: Their albums open again.
+- **Extensions**: Canceling one download no longer fails others that wait for the same sign-in, and *Repo* opens even when your download folder is refused.
+- **Connection changes**: Search, lyrics and covers no longer hang after a change between Wi-Fi and mobile data.
+- **Rewind**: Songs you moved keep their cover and play, the title keeps its lines, and going back no longer makes the doors and covers jump.
+- **Hi-Res Authenticity**: It recognizes songs that were Opus or a resampled MP3 before, and says when it cannot tell.
+- **Mornye Link**: It keeps to your streaming quality, and a new app icon also appears while a phone is paired.
+- **Podcasts, audiobooks and radio**: Shows you left stay away, a paused book stays paused, and more episodes can be cast.
+- **iPhone**: An update no longer forgets downloaded episodes or the last queue, and there is a file without widgets for people whose SideStore refuses the normal one.
+- **CarPlay**: The full *Now Playing* page should no longer stay empty in copies of Mornye that were signed for another app ID.
+- **Tags**: Editing an MP3, WAV or AIFF keeps the fields Mornye does not show.
+- **Computers**: Sleep no longer counts as listening time, covers appear on Discord sooner, and on Linux the window keeps its size after the mini player.
+- **Android TV**: Back on Home leaves the app again, and the frame around the selected item no longer stays behind when the page moves.
+
 ## [5.6.1] - 2026-12-28
 
 ### Added

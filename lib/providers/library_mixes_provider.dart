@@ -23,6 +23,7 @@ import 'package:mornye/services/autoplay_taste.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_collections_database.dart';
 import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/library_mix_names.dart';
 import 'package:mornye/services/library_mixes.dart';
 import 'package:mornye/services/listening_statistics.dart';
 import 'package:mornye/services/music_player_runtime.dart';
@@ -48,17 +49,16 @@ int? libraryMixReleaseYear(Object? releaseDate) {
   return year != null && year > 0 ? year : null;
 }
 
-/// When a mix song came into the Library: a download's time, or a scanned
-/// file's modification time, falling back to when it was scanned, as the
-/// Library's Recently Added does.
-DateTime? libraryMixAddedAt(Map<String, Object?> row) {
-  final modified = row['file_mod_time'];
-  if (modified is num && modified > 0) {
-    return DateTime.fromMillisecondsSinceEpoch(modified.toInt());
-  }
-  final added = row['added_at'];
-  return added is String ? DateTime.tryParse(added) : null;
-}
+/// When a mix song came into the Library, as Recently Added sorts it: a
+/// download's time as text, a scanned file's in milliseconds.
+DateTime? libraryMixAddedAt(Map<String, Object?> row) =>
+    switch (row['added_at']) {
+      final num ms when ms > 0 => DateTime.fromMillisecondsSinceEpoch(
+        ms.toInt(),
+      ),
+      final String text => DateTime.tryParse(text),
+      _ => null,
+    };
 
 /// Songs a kept mix still needs once deleted songs drop out.
 const _minVisibleSongs = 10;
@@ -200,6 +200,19 @@ Future<List<LibraryMixView>> _cachedViews(bool includeLocal) async {
     _log.w('Could not read cached Library mixes: $error\n$stack');
     return const [];
   }
+}
+
+/// Gives media browsers such as Android Auto the mixes Home keeps, which
+/// need no screen to be read. Only the app's Home makes new ones.
+void installBrowserMixes(MusicPlayerRuntime runtime) {
+  runtime.browser.mixes = () async => [
+    for (final view in await _cachedViews(runtime.settings.localLibraryEnabled))
+      (
+        id: '${view.mix.kind.name}:${view.mix.key}',
+        title: libraryMixTitle(runtime.browser.strings(), view.mix),
+        songs: view.items.map(playableFromLibrary).toList(),
+      ),
+  ];
 }
 
 class _LibraryMixes {

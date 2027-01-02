@@ -10,6 +10,7 @@ import 'package:mornye/utils/logger.dart';
 import 'package:mornye/services/direct_usb_handover.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/playback_equalizer.dart';
+import 'package:mornye/services/song_parts.dart';
 
 final _log = AppLogger('AudioOutput');
 
@@ -31,18 +32,30 @@ class UsbDsdUnavailable extends UsbOutputUnavailable {
   UsbDsdUnavailable() : super('DSD requires a compatible direct USB output');
 }
 
+/// A failed AAudio PCM source that the handler can reopen on the mixer.
+/// A lost audio route must instead leave playback paused.
+class HiResPlaybackFailure implements Exception {
+  const HiResPlaybackFailure();
+}
+
 /// Null outside direct USB; an unavailable control must not change phone volume.
 final usbHardwareVolume = ValueNotifier<UsbVolumeState?>(null);
 
 class UsbVolumeState {
   UsbVolumeState(Map<dynamic, dynamic> data)
     : available = data['available'] == true,
+      deviceId = data['deviceId'] as int?,
+      software = data['software'] == true,
+      blocked = data['blocked'] as bool?,
       minDb = (data['minDb'] as num?)?.toDouble() ?? -90,
       maxDb = (data['maxDb'] as num?)?.toDouble() ?? 0,
       currentDb = (data['currentDb'] as num?)?.toDouble() ?? 0,
       stepDb = (data['stepDb'] as num?)?.toDouble(),
       token = (data['token'] as num?)?.toInt() ?? 0;
   final bool available;
+  final int? deviceId;
+  final bool software;
+  final bool? blocked;
   final double minDb, maxDb, currentDb;
   final double? stepDb;
   int? get intervals {
@@ -65,20 +78,148 @@ class UsbVolumeState {
   }
 
   final int token;
+  String dbLabel(double value) => software && value <= minDb
+      ? '−∞ dB'
+      : '${value.toStringAsFixed(software ? 1 : 2)} dB';
+
   double get fraction => available && maxDb > minDb
       ? ((currentDb - minDb) / (maxDb - minDb)).clamp(0, 1)
       : 0;
 }
 
+/// Settings may configure a dongle before the first song. The device ID
+/// identifies this attachment only. Android keeps the saved level private.
+class UsbVolumeProfile {
+  const UsbVolumeProfile({
+    required this.deviceId,
+    required this.access,
+    required this.software,
+    this.token,
+    this.savedLevel,
+  });
+
+  final int deviceId;
+  final bool access;
+  final bool software;
+  final int? token;
+  final UsbVolumeState? savedLevel;
+
+  /// Some inputs, such as live streams and surround, skip the USB decoder.
+  /// The system mixer cannot carry over a Direct USB PCM level.
+  static Future<void> checkMixerFallback() async {
+    try {
+      if ((await read())?.software != true) return;
+    } on MissingPluginException {
+      // Older runtimes have no per-DAC levels.
+      return;
+    } on PlatformException {
+      // The selected level could not be checked. Keep the output quiet.
+    }
+    throw UsbOutputUnavailable('software_volume_failed');
+  }
+
+  static Future<UsbVolumeProfile?> read({int? requestFor}) async {
+    final reply = await AudioplayersPlaybackDeck._channel
+        .invokeMapMethod<String, dynamic>('volumeProfile', {
+          if (requestFor != null) ...{'deviceId': requestFor, 'request': true},
+        });
+    return _parse(reply, requestFor);
+  }
+
+  static UsbVolumeProfile? _parse(
+    Map<String, dynamic>? reply,
+    int? requestFor,
+  ) {
+    final id = reply?['deviceId'];
+    if (id is! int || (requestFor != null && requestFor != id)) return null;
+    final volume = reply?['volume'];
+    final token = volume is Map ? volume['token'] as int? : null;
+    return UsbVolumeProfile(
+      deviceId: id,
+      access: reply?['access'] == true,
+      software: reply?['software'] == true,
+      token: token,
+      savedLevel:
+          token == null &&
+              volume is Map &&
+              volume['deviceId'] == id &&
+              volume['software'] == true &&
+              reply?['software'] == true
+          ? UsbVolumeState(volume)
+          : null,
+    );
+  }
+
+  /// Adjust the level for the next start without changing Android's route.
+  Future<UsbVolumeProfile?> setSavedLevel(double fraction) async {
+    final level = savedLevel;
+    if (level == null ||
+        !fraction.isFinite ||
+        usbHardwareVolume.value != null) {
+      return null;
+    }
+    final db = level.minDb + level.snap(fraction) * (level.maxDb - level.minDb);
+    if (db == level.currentDb) return this;
+    final reply = await AudioplayersPlaybackDeck._channel
+        .invokeMapMethod<String, dynamic>('setSoftwareVolume', {
+          'deviceId': deviceId,
+          'db': db,
+        });
+    return _parse(reply, deviceId);
+  }
+
+  /// Returns a refusal reason, or null when the selected DAC accepted the change.
+  Future<String?> select(bool enabled) async {
+    if (!access || token != usbHardwareVolume.value?.token) {
+      return 'route_changed';
+    }
+    final reply = await AudioplayersPlaybackDeck._channel
+        .invokeMapMethod<String, dynamic>('setSoftwareVolume', {
+          'deviceId': deviceId,
+          'token': ?token,
+          'enabled': enabled,
+        });
+    if (reply?['reason'] case final String reason) return reason;
+    if (reply?['deviceId'] != deviceId ||
+        reply?['software'] != enabled ||
+        token != usbHardwareVolume.value?.token) {
+      return 'route_changed';
+    }
+    if (token != null) {
+      final result = reply?['volume'];
+      if (result is! Map ||
+          result['token'] != token ||
+          result['deviceId'] != deviceId ||
+          result['software'] != enabled) {
+        return 'route_changed';
+      }
+      _requestedUsbVolume = null;
+      final volume = UsbVolumeState(result);
+      usbHardwareVolume.value = volume;
+      if (volume.blocked == true) {
+        usbAudioStatus.value = const UsbAudioStatus(
+          reason: 'volume_unavailable',
+        );
+      } else if (usbAudioStatus.value.reason == 'volume_unavailable') {
+        usbAudioStatus.value = const UsbAudioStatus(reason: 'ready');
+      }
+    }
+    return null;
+  }
+}
+
 // A held key can repeat before the DAC replies. Keep its target in dB so
 // several presses can also cross a step on a coarsely quantized DAC.
-({int token, double db})? _requestedUsbVolume;
+({int token, double db, bool software})? _requestedUsbVolume;
 
 Future<void> adjustUsbHardwareVolume(int direction) async {
   final state = usbHardwareVolume.value;
   if (state == null || !state.available || direction == 0) return;
   final previous = _requestedUsbVolume;
-  final db = previous != null && previous.token == state.token
+  final db =
+      previous != null &&
+          previous.token == state.token &&
+          previous.software == state.software
       ? previous.db
       : state.currentDb;
   final target = (db + direction.sign * (state.stepDb ?? 2)).clamp(
@@ -90,7 +231,7 @@ Future<void> adjustUsbHardwareVolume(int direction) async {
 
 Future<void> setUsbHardwareVolume(double fraction) async {
   final state = usbHardwareVolume.value;
-  if (state == null || !state.available) return;
+  if (state == null || !state.available || !fraction.isFinite) return;
   await _writeUsbVolume(
     state,
     state.minDb + state.snap(fraction) * (state.maxDb - state.minDb),
@@ -98,22 +239,30 @@ Future<void> setUsbHardwareVolume(double fraction) async {
 }
 
 Future<void> _writeUsbVolume(UsbVolumeState state, double db) async {
-  final request = (token: state.token, db: db);
+  final request = (token: state.token, db: db, software: state.software);
   _requestedUsbVolume = request;
   try {
     final result = await AudioplayersPlaybackDeck._channel
         .invokeMapMethod<String, dynamic>('volume', {
           'token': state.token,
           'db': db,
+          if (state.software) 'software': true,
         });
-    if (usbHardwareVolume.value?.token != state.token) return;
+    if (usbHardwareVolume.value?.token != state.token ||
+        usbHardwareVolume.value?.software != state.software) {
+      return;
+    }
     if (_requestedUsbVolume == request &&
         result != null &&
+        (result['software'] == true) == state.software &&
         result['token'] == state.token) {
       usbHardwareVolume.value = UsbVolumeState(result);
     }
   } on PlatformException {
-    if (usbHardwareVolume.value?.token != state.token) return;
+    if (usbHardwareVolume.value?.token != state.token ||
+        usbHardwareVolume.value?.software != state.software) {
+      return;
+    }
     if (_requestedUsbVolume == request) _requestedUsbVolume = null;
     rethrow;
   }
@@ -132,6 +281,7 @@ class UsbAudioStatus {
     this.sourceBitDepth,
     this.channels,
     this.outputSampleRate,
+    this.detail,
   });
 
   /// A native reply that did not start the output. Keeps the specific
@@ -175,6 +325,8 @@ class UsbAudioStatus {
     'no_usb',
     'dsd_unsupported',
     'volume_unavailable',
+    'software_volume_dsd',
+    'software_volume_failed',
     'route_changed',
     'decode_failed',
   }.contains(reason);
@@ -182,6 +334,10 @@ class UsbAudioStatus {
   /// The rate sent to the DAC when it refused the song's own [sampleRate]
   /// and the song is converted: the chain is not bit-perfect. Null otherwise.
   final int? outputSampleRate;
+
+  /// What the driver said when it ended the song, in English, so that a
+  /// screenshot already tells what happened.
+  final String? detail;
 }
 
 final AudioContext _musicAudioContext = AudioContext(
@@ -260,13 +416,14 @@ PlaybackDeckState _deckState(PlayerState state) => switch (state) {
 /// The audioplayers deck (Android, iOS, macOS), with Android's native USB
 /// path. Each prepare owns a token so delayed native events cannot affect a
 /// new song.
-class AudioplayersPlaybackDeck implements PlaybackDeck {
+class AudioplayersPlaybackDeck implements PlaybackDeck, SongPartsDeck {
   AudioplayersPlaybackDeck({
     required String playerId,
     bool? nativeAvailable,
     bool? equalizerAvailable,
     bool? spatialAudioAvailable,
     bool? pitchAvailable,
+    bool? songPartsAvailable,
   }) : _ordinary = AudioPlayer(playerId: playerId),
        // The Darwin fork's tap is shared source, so macOS has it as well.
        // isDesktopPlatform keeps host-run tests on the mobile default.
@@ -292,12 +449,19 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
            (Platform.isAndroid ||
                Platform.isIOS ||
                (isDesktopPlatform && Platform.isMacOS)),
+       // Only the Darwin fork takes songs apart.
+       _songPartsAvailable =
+           songPartsAvailable ??
+           (Platform.isIOS || (isDesktopPlatform && Platform.isMacOS)),
        _nativeAvailable = nativeAvailable ?? Platform.isAndroid {
     playbackEqualizer.addListener(_equalizerChanged);
     playbackMixGainChanges.addListener(_outputVolumeChanged);
     playbackSpatialAudio.addListener(_spatialAudioChanged);
     playbackSpeed.addListener(_speedChanged);
     playbackPitch.addListener(_pitchChanged);
+    playbackSongLevels.addListener(_songLevelsChanged);
+    playbackSongLevelsArmed.addListener(_songLevelsChanged);
+    playbackSongPartsModel.addListener(_songLevelsChanged);
     _subscriptions.addAll([
       _ordinary.onPlayerStateChanged.listen((value) {
         if (!_direct) _states.add(_deckState(value));
@@ -605,6 +769,91 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
     if (!_direct) notifyPlaybackTempoSupportChanged();
   }
 
+  static Future<bool>? _songPartsBuiltIn;
+
+  /// Whether this system can take the singer out of a song by itself (iOS
+  /// 18, macOS 15). Asked once: the first answer takes a moment.
+  static Future<bool> songPartsBuiltIn() => _songPartsBuiltIn ??= () async {
+    if (!Platform.isIOS && !(isDesktopPlatform && Platform.isMacOS)) {
+      return false;
+    }
+    try {
+      final reply = await const MethodChannel('xyz.luan/audioplayers.global')
+          .invokeMapMethod<String, bool>(
+            'songPartsSupported',
+            const <String, Object?>{},
+          );
+      return reply?['builtIn'] ?? false;
+    } catch (error) {
+      _log.w('Song parts unavailable: $error');
+      return false;
+    }
+  }();
+
+  final bool _songPartsAvailable;
+
+  /// The levels last sent; the fork starts with the whole song and keeps
+  /// them for later sources.
+  SongPartsOrder _songPartsSent = (
+    levels: SongLevels.whole,
+    armed: false,
+    model: null,
+  );
+  bool _songLevelsWriting = false;
+
+  @override
+  bool get takesSongsApart => _songPartsAvailable && !_direct;
+
+  void _songLevelsChanged() => unawaited(_syncSongLevels());
+
+  /// A slider moves faster than the fork answers: only the latest levels are
+  /// sent once it has.
+  Future<void> _syncSongLevels() async {
+    if (!_songPartsAvailable || _songLevelsWriting) return;
+    _songLevelsWriting = true;
+    try {
+      while (!_disposed) {
+        final order = currentSongPartsOrder();
+        if (order == _songPartsSent) return;
+        // A model alone changes nothing that plays.
+        if (order.levels == SongLevels.whole &&
+            !order.armed &&
+            _songPartsSent.levels == SongLevels.whole &&
+            !_songPartsSent.armed) {
+          return;
+        }
+        _songPartsSent = order;
+        await _ordinary.getDuration();
+        if (_disposed) return;
+        await _effects
+            .invokeMethod<void>('setSongParts', {
+              'playerId': _ordinary.playerId,
+              ...songPartsArguments(order),
+            })
+            .timeout(const Duration(seconds: 5));
+      }
+    } catch (error) {
+      // The fork says so itself in its next reading.
+      _log.w('Song parts unavailable for this source: $error');
+    } finally {
+      _songLevelsWriting = false;
+    }
+  }
+
+  @override
+  Future<SongPartsReading> readSongParts() async {
+    if (!takesSongsApart) return SongPartsReading.off;
+    try {
+      return SongPartsReading.fromReply(
+        await _effects.invokeMapMethod('getSongParts', {
+          'playerId': _ordinary.playerId,
+        }),
+      );
+    } catch (_) {
+      return const SongPartsReading(SongPartsState.unavailable);
+    }
+  }
+
   /// The rate [setPlaybackRate] gave, before [playbackSpeed].
   double _rate = 1;
 
@@ -654,6 +903,18 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
   double _gain = 1;
   PlaybackDeckState _directState = PlaybackDeckState.stopped;
   UsbAudioStatus _preparedStatus = const UsbAudioStatus();
+
+  bool get _hiResPcm =>
+      _preparedStatus.driver.startsWith('aaudio_') &&
+      _preparedStatus.transport == 'pcm' &&
+      !_routeLost;
+
+  HiResPlaybackFailure _hiResFailure() {
+    _timer?.cancel();
+    _directState = PlaybackDeckState.paused;
+    usbAudioStatus.value = const UsbAudioStatus(reason: 'decode_failed');
+    return const HiResPlaybackFailure();
+  }
 
   /// How long a Direct USB song that is not playing keeps the DAC. Holding
   /// it leaves every other app without sound through that DAC.
@@ -855,7 +1116,7 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
           // A DAC level that falls from one song to the next shows here:
           // what the DAC read when opened against what the app set last.
           if (response?['volumeTrace'] case final Map<Object?, Object?> trace
-              when volume is Map) {
+              when volume is Map && volume['software'] != true) {
             _log.i(
               'DAC volume: connected at ${trace['connectedDb']} dB, '
               'remembered ${trace['rememberedDb']} dB, '
@@ -881,6 +1142,10 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
           '${detail == null || detail.isEmpty ? '' : ': $detail'}',
         );
         if (response?['fatal'] == true) {
+          if (usbAudioStatus.value.reason == 'software_volume_dsd' ||
+              usbAudioStatus.value.reason == 'software_volume_failed') {
+            throw UsbOutputUnavailable(usbAudioStatus.value.reason);
+          }
           throw UsbDsdUnavailable();
         }
       } on PlatformException catch (error) {
@@ -916,6 +1181,8 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
     // Android's MediaPlayer reads its audio attributes as the source loads.
     _spatialAudioChanged();
     await _spatialAudioWrite;
+    // Gapless playback and AutoMix give the next song a player of its own.
+    _songLevelsChanged();
     // A speed change while the direct output played did not reach it.
     if (_rateSent != _effectiveRate) await _syncRate();
     _ordinaryError = null;
@@ -967,6 +1234,10 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
         if (usbAudioStatus.value.reason != reason) {
           usbAudioStatus.value = UsbAudioStatus(reason: reason as String);
         }
+      } else if (reason == 'decode_failed' && _hiResPcm) {
+        // The event stream or the next transport command owns recovery.
+        // Opening Audio info must never start a second attempt.
+        usbAudioStatus.value = const UsbAudioStatus(reason: 'decode_failed');
       } else if (reason == 'route_changed' || reason == 'idle') {
         if (!_routeLost) {
           _log.w('Native output paused: status read back as $reason');
@@ -996,19 +1267,31 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
         // A failed Direct USB output has closed and handed the DAC back.
         directUsbHandover.release(this);
         _timer?.cancel();
-        // A source that stopped decoding is not a lost USB route. Constant
-        // values keep a repeated report from notifying listeners again.
+        if (event['reason'] == 'decode_failed' && _hiResPcm) {
+          _states.addError(_hiResFailure());
+          return;
+        }
+        // A source that stopped decoding is not a lost USB route.
         _pauseLostRoute(
           event['reason'] == 'decode_failed'
               ? const UsbAudioStatus(reason: 'decode_failed')
-              : const UsbAudioStatus(reason: 'route_changed'),
+              : UsbAudioStatus(
+                  reason: 'route_changed',
+                  detail: event['detail'] as String?,
+                ),
         );
       case 'dropouts':
         // A late refill can leave the bus empty even if every packet arrived.
         final drains = event['queueDrains'];
+        final restarts = event['restarts'];
+        final queueMs = event['queueMs'];
+        final trouble = event['trouble'];
         _log.w(
           'Native output: ${event['count'] ?? 0} USB transfers lost so far'
-          '${drains is int ? ', USB queue drains=$drains' : ''}',
+          '${drains is int ? ', USB queue drains=$drains' : ''}'
+          '${restarts is int ? ', restarts=$restarts' : ''}'
+          '${queueMs is int ? ', queue=$queueMs ms' : ''}'
+          '${trouble is String ? ' ($trouble)' : ''}',
         );
       case 'complete':
         _timer?.cancel();
@@ -1083,9 +1366,11 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
 
   void _pauseLostRoute(UsbAudioStatus status) {
     _releaseUsbVolume();
+    // A repeated report keeps the first one, which knows the cause.
+    final known = _routeLost && usbAudioStatus.value.reason == status.reason;
     _routeLost = true;
     _setState(PlaybackDeckState.paused);
-    usbAudioStatus.value = status;
+    if (!known) usbAudioStatus.value = status;
   }
 
   @override
@@ -1104,27 +1389,31 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
       return;
     }
     _cancelIdleRelease();
-    if (_volumeBlocked) {
+    final control = usbHardwareVolume.value;
+    if (control?.token == _token
+        ? control?.blocked ?? _volumeBlocked
+        : _volumeBlocked) {
       usbAudioStatus.value = const UsbAudioStatus(reason: 'volume_unavailable');
       throw UsbOutputUnavailable(
         'DAC hardware volume unavailable; check audio output settings',
       );
     }
     final token = _token;
-    // Before first playback the SAF lease is still open. After playback starts,
-    // reconnect through the handler to obtain a fresh lease for the same song.
     try {
       if (_routeLost) throw PlatformException(code: 'route_changed');
       await _channel.invokeMethod<void>('resume');
-    } on PlatformException {
+    } on PlatformException catch (error) {
       if (token != _token || !_direct || _disposed) return;
+      if (_hiResPcm && error.details == 'decode_failed') {
+        throw _hiResFailure();
+      }
       if (_preparedStatus.driver == 'usb_direct') {
         _pauseLostRoute(const UsbAudioStatus(reason: 'route_changed'));
         throw UsbOutputUnavailable(
           'Direct USB output changed; reconnect before playing',
         );
       }
-      if (_nativeStarted) {
+      if (_nativeStarted || _routeLost || error.details == 'route_changed') {
         _pauseLostRoute(const UsbAudioStatus(reason: 'route_changed'));
         rethrow;
       }
@@ -1133,12 +1422,19 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
         throw UsbDsdUnavailable();
       }
       final source = _source;
+      // Even a first resume can come after a paused load released the
+      // descriptor. Let the handler resolve it again instead of reusing it.
+      if (_hiResPcm &&
+          source != null &&
+          source.path.startsWith('/proc/self/fd/')) {
+        throw const HiResPlaybackFailure();
+      }
       final position = await getCurrentPosition() ?? Duration.zero;
+      if (_disposed || token != _token || !_direct || _routeLost) return;
       await stop();
       usbAudioStatus.value = const UsbAudioStatus(reason: 'unsupported');
       if (source == null || _disposed) return;
-      _gain = 1;
-      await _ordinary.setVolume(playbackMixGain);
+      await _ordinary.setVolume(_playerVolume);
       await _setOrdinarySource(source);
       if (position > Duration.zero) await _ordinary.seek(position);
       return _ordinary.resume();
@@ -1190,9 +1486,20 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
       return;
     }
     final token = _token;
-    await _channel.invokeMethod<void>('seek', {
-      'position': position.inMilliseconds,
-    });
+    try {
+      await _channel.invokeMethod<void>('seek', {
+        'position': position.inMilliseconds,
+      });
+    } on PlatformException catch (error) {
+      if (_disposed || token != _token || !_direct) return;
+      if (_hiResPcm && error.details == 'decode_failed') {
+        throw _hiResFailure();
+      }
+      if (_hiResPcm && error.details == 'route_changed') {
+        _pauseLostRoute(const UsbAudioStatus(reason: 'route_changed'));
+      }
+      rethrow;
+    }
     if (!_disposed && token == _token && _direct) _positions.add(position);
   }
 
@@ -1262,6 +1569,9 @@ class AudioplayersPlaybackDeck implements PlaybackDeck {
     playbackSpatialAudio.removeListener(_spatialAudioChanged);
     playbackSpeed.removeListener(_speedChanged);
     playbackPitch.removeListener(_pitchChanged);
+    playbackSongLevels.removeListener(_songLevelsChanged);
+    playbackSongLevelsArmed.removeListener(_songLevelsChanged);
+    playbackSongPartsModel.removeListener(_songLevelsChanged);
     _equalizerTimer?.cancel();
     reportEqualizerError(_ordinary.playerId, null);
     await stop();

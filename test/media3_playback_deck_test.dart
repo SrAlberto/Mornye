@@ -9,6 +9,7 @@ import 'package:mornye/services/media3_playback_deck.dart';
 import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/playback_equalizer.dart';
+import 'package:mornye/services/song_parts.dart';
 import 'package:mornye/utils/logger.dart';
 
 const _channel = MethodChannel('com.zarz.mornye/media3_player');
@@ -108,6 +109,9 @@ void main() {
     playbackOutputVolume.value = 1;
     playbackEqualizer.value = const EqualizerSettings();
     playbackOutputTuning.value = const OutputTuning();
+    playbackSongLevels.value = SongLevels.whole;
+    playbackSongLevelsArmed.value = false;
+    playbackSongPartsModel.value = null;
     Media3PlaybackDeck.debugResetAvailability();
   });
 
@@ -155,6 +159,35 @@ void main() {
     await _settle();
     expect(native.count('setOutput'), 2);
   });
+
+  test(
+    'the mixer retry is local to one file and never enters the native queue',
+    () async {
+      final engine = Media3EngineDeck(
+        audioplayers: Media3PlaybackDeck(playerId: 'standby'),
+        createMedia3: () => deck,
+      );
+      addTearDown(engine.dispose);
+      addTearDown(() => playbackMedia3Engine.value = false);
+      playbackMedia3Engine.value = true;
+      await engine.retryFile('/proc/self/fd/8', AndroidMixer.compatibility);
+      expect(native.last('setSource'), {
+        'playerId': 'one',
+        'uri': '/proc/self/fd/8',
+        'isLocal': true,
+        'compatibility': true,
+      });
+      expect(engine.canQueueNextSource, isFalse);
+      expect(
+        await engine.queueNextSource('/next.flac', volume: 1, onStarted: () {}),
+        isFalse,
+      );
+      expect(native.count('queueNext'), 0);
+      await engine.setFileSource('/proc/self/fd/8');
+      expect(native.last('setSource'), isNot(contains('compatibility')));
+      expect(engine.canQueueNextSource, isTrue);
+    },
+  );
 
   test('without values set by hand nothing is sent', () async {
     await deck.setFileSource('/music/song.flac');
@@ -285,6 +318,21 @@ void main() {
     expect(native.methods, isNot(contains('play')));
   });
 
+  test('a waiting output is not a frozen playing renderer', () async {
+    expect(await deck.isOutputPlaying(), isFalse);
+    expect(native.count('isPlaying'), 0);
+    await deck.setFileSource('/song.flac');
+    await deck.resume();
+    native.replies['isPlaying'] = (_) async => false;
+    expect(await deck.isOutputPlaying(), isFalse);
+    expect(deck.state, PlaybackDeckState.playing);
+    native.replies['isPlaying'] = (_) async => true;
+    expect(await deck.isOutputPlaying(), isTrue);
+    await deck.pause();
+    expect(await deck.isOutputPlaying(), isFalse);
+    expect(native.count('isPlaying'), 2);
+  });
+
   test('transport follows the native player and its state events', () async {
     final states = <PlaybackDeckState>[];
     final positions = <Duration>[];
@@ -325,6 +373,26 @@ void main() {
     expect(states.skip(3), [PlaybackDeckState.playing]);
     expect(deck.state, PlaybackDeckState.playing);
   });
+
+  test(
+    'a delayed seek reply cannot overwrite a newer seek on the same stream',
+    () async {
+      final positions = <Duration>[];
+      deck.onPositionChanged.listen(positions.add);
+      await deck.setNetworkSource('http://127.0.0.1:1234/song.opus');
+      final reply = Completer<Object?>();
+      native.replies['seek'] = (_) => reply.future;
+      final first = deck.seek(const Duration(seconds: 30));
+      await _settle();
+      expect(native.count('seek'), 1);
+      native.replies.remove('seek');
+      await deck.seek(const Duration(seconds: 5));
+      reply.complete(null);
+      await first;
+      await _settle();
+      expect(positions, [const Duration(seconds: 5)]);
+    },
+  );
 
   for (final gapless in [false, true]) {
     test(
@@ -862,6 +930,70 @@ void main() {
     await _settle();
     await deck.dispose();
     await expectLater(load, completes);
+  });
+
+  test('the levels of the mixer come before the first source', () async {
+    playbackSongPartsModel.value = '/model';
+    await deck.setFileSource('/one.flac');
+    expect(native.count('setSongParts'), 0);
+    expect((await deck.readSongParts()).state, SongPartsState.off);
+
+    playbackSongLevels.value = const SongLevels(vocals: 0, drums: 0.5);
+    await _settle();
+    const levels = {'vocals': 0.0, 'drums': 0.5, 'bass': 1.0, 'other': 1.0};
+    expect(native.last('setSongParts'), {
+      'playerId': 'one',
+      ...levels,
+      'armed': false,
+      'model': '/model',
+    });
+
+    final second = Media3PlaybackDeck(playerId: 'two');
+    addTearDown(second.dispose);
+    await second.setFileSource('/two.flac');
+    final methods = [
+      for (final call in native.calls)
+        if ((call.arguments as Map)['playerId'] == 'two') call.method,
+    ];
+    expect(
+      methods.indexOf('setSongParts'),
+      allOf(isNonNegative, lessThan(methods.indexOf('setSource'))),
+    );
+  });
+
+  test('a slider sends only its latest level once one is answered', () async {
+    await deck.setFileSource('/one.flac');
+    playbackSongPartsModel.value = '/model';
+    final answering = Completer<Object?>();
+    native.replies['setSongParts'] = (_) => answering.future;
+    for (var level = 9; level >= 4; level--) {
+      playbackSongLevels.value = SongLevels(bass: level / 10);
+      await _settle();
+    }
+    answering.complete();
+    await _settle();
+    await _settle();
+    expect(native.count('setSongParts'), 2);
+    expect(native.last('setSongParts')['bass'], 0.4);
+  });
+
+  test('what the player says of the parts, and what it refuses', () async {
+    await deck.setFileSource('/one.flac');
+    native.replies['getSongParts'] = (_) async => {
+      'state': 'ready',
+      'vocals': 0.2,
+      'other': 0.1,
+    };
+    final reading = await deck.readSongParts();
+    expect(reading.state, SongPartsState.ready);
+    expect((reading.vocals, reading.drums, reading.other), (0.2, 0.0, 0.1));
+
+    native.replies['setSongParts'] = (_) async =>
+        throw PlatformException(code: 'failed');
+    playbackSongLevelsArmed.value = true;
+    await _settle();
+    await _settle();
+    expect((await deck.readSongParts()).state, SongPartsState.unavailable);
   });
 
   test('a deck never used releases nothing', () async {

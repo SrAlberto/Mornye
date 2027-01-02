@@ -32,7 +32,7 @@ internal suspend fun Context.handleListSafAudioFiles(call: MethodCall, result: M
                     pending.add(child.doc)
                 } else if (child.isFile && child.name?.substringAfterLast('.')?.lowercase() in extensions) {
                     check(found.size < 10000) { "Too many audio files selected" }
-                    found.add(mapOf("source" to child.doc.uri.toString(), "name" to child.name.orEmpty()))
+                    found.add(mapOf("source" to child.uri.toString(), "name" to child.name.orEmpty()))
                 }
             }
         }
@@ -163,7 +163,7 @@ internal suspend fun MainActivity.handleResolveSafFile(call: MethodCall, result:
     result.success(response)
 }
 
-internal suspend fun MainActivity.handleInspectSafFiles(call: MethodCall, result: MethodChannel.Result) {
+internal suspend fun Context.handleInspectSafFiles(call: MethodCall, result: MethodChannel.Result) {
     val requestsJson = call.argument<String>("requests_json") ?: "[]"
     val response = withContext(Dispatchers.IO) {
         inspectSafFiles(requestsJson)
@@ -171,7 +171,11 @@ internal suspend fun MainActivity.handleInspectSafFiles(call: MethodCall, result
     result.success(response)
 }
 
-internal suspend fun MainActivity.handleSafCopyToTemp(call: MethodCall, result: MethodChannel.Result) {
+internal suspend fun Context.handleSafCopyToTemp(
+    call: MethodCall,
+    result: MethodChannel.Result,
+    coreBackend: CoreBackend,
+) {
     val uriStr = call.argument<String>("uri") ?: ""
     val tempPath = withContext(Dispatchers.IO) {
         copyUriToTemp(coreBackend, Uri.parse(uriStr))
@@ -437,7 +441,7 @@ internal suspend fun MainActivity.handleFindSafSibling(call: MethodCall, result:
     result.success(sibling)
 }
 
-internal suspend fun MainActivity.handleFindSafSiblings(call: MethodCall, result: MethodChannel.Result) {
+internal suspend fun Context.handleFindSafSiblings(call: MethodCall, result: MethodChannel.Result) {
     val safUri = call.argument<String>("saf_uri") ?: ""
     val extensions = call.argument<List<String>>("extensions").orEmpty()
     val names = call.argument<List<String>>("names").orEmpty()
@@ -447,7 +451,7 @@ internal suspend fun MainActivity.handleFindSafSiblings(call: MethodCall, result
     result.success(siblings)
 }
 
-internal suspend fun MainActivity.handleReadSafText(call: MethodCall, result: MethodChannel.Result) {
+internal suspend fun Context.handleReadSafText(call: MethodCall, result: MethodChannel.Result) {
     val uri = Uri.parse(call.argument<String>("uri") ?: "")
     val maxBytes = call.argument<Int>("max_bytes") ?: 0
     val content = withContext(Dispatchers.IO) {

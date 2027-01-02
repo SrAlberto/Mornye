@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math show exp, max;
+import 'dart:math' as math show exp, max, min;
 import 'dart:math' show Random;
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:audio_service/audio_service.dart' show MediaItem;
@@ -25,6 +25,7 @@ import 'package:mornye/widgets/track_card.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/material_expressive.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/theme/page_transitions.dart';
 import 'package:mornye/routes/mornye_zoom_route.dart';
@@ -42,13 +43,14 @@ import 'package:mornye/widgets/expressive_pressable.dart';
 import 'package:mornye/widgets/holiday_snow.dart';
 import 'package:mornye/widgets/shelf_tile_ink.dart';
 import 'package:mornye/widgets/album_detail_header.dart'
-    show HeaderFilledButton;
+    show HeaderCircleButton, HeaderFilledButton, libraryAlbumTitle;
 import 'package:mornye/widgets/album_gap_fill_sheet.dart';
 import 'package:mornye/widgets/app_search_field.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/library_artist_picture.dart';
 import 'package:mornye/widgets/library_directory_view.dart';
 import 'package:mornye/widgets/library_pull_refresh.dart';
+import 'package:mornye/services/library_search.dart' show LibrarySearchKind;
 import 'package:mornye/widgets/library_search_results.dart';
 import 'package:mornye/widgets/loaded_sliver_fade_in.dart'
     show LoadedSliverFadeIn, fadeLoadedState, loadingMarkDelay;
@@ -89,7 +91,8 @@ import 'package:mornye/services/folder_playlists.dart';
 import 'package:mornye/providers/playlist_order_provider.dart';
 import 'package:mornye/screens/folder_playlist_screen.dart';
 import 'package:mornye/screens/playlist_order_page.dart';
-import 'package:mornye/widgets/header_toolbar_actions.dart' show showHeaderMenu;
+import 'package:mornye/widgets/header_toolbar_actions.dart'
+    show HeaderPassingAction, HeaderToolbarGroup, showHeaderMenu;
 import 'package:mornye/providers/library_search_provider.dart';
 import 'package:mornye/providers/library_source_provider.dart';
 import 'package:mornye/services/platform_bridge.dart';
@@ -103,6 +106,7 @@ import 'package:mornye/utils/audio_quality_badge_policy.dart';
 import 'package:mornye/utils/nav_bar_inset.dart';
 import 'package:mornye/utils/file_access.dart';
 import 'package:mornye/utils/library_format_filters.dart';
+import 'package:mornye/utils/library_sort_order.dart';
 import 'package:mornye/utils/library_source_options.dart';
 import 'package:mornye/utils/ordered_range_selection.dart';
 import 'package:mornye/utils/page_choices.dart';
@@ -168,6 +172,13 @@ import 'package:mornye/widgets/motion/selection_shift.dart';
 import 'package:mornye/widgets/motion/step_swap.dart';
 import 'package:mornye/widgets/opens_at.dart';
 import 'package:mornye/widgets/selection_action_button.dart';
+import 'package:mornye/widgets/mornye_context_menu.dart';
+import 'package:mornye/widgets/mornye_pick_motion.dart';
+import 'package:mornye/widgets/mornye_letter_index.dart';
+import 'package:mornye/widgets/mornye_section_list.dart';
+import 'package:mornye/widgets/mornye_song_list.dart';
+import 'package:mornye/widgets/mornye_selection_bar.dart';
+import 'package:mornye/widgets/mornye_tablet_scope.dart';
 import 'package:mornye/widgets/selection_bottom_bar.dart';
 import 'package:mornye/widgets/smoothed_progress.dart';
 import 'package:mornye/widgets/song_row_tap.dart';
@@ -218,6 +229,7 @@ part 'queue_tab_download_labels.dart';
 part 'queue_tab_download_dialogs.dart';
 part 'queue_tab_filter_sheet.dart';
 part 'queue_tab_covers.dart';
+part 'queue_tab_mornye_songs.dart';
 
 typedef _QueueSummary = ({int failed, bool active, bool paused, bool retry});
 
@@ -461,11 +473,8 @@ class _QueueTabState extends ConsumerState<QueueTab> {
         (!isDesktopPlatform || (section != 'all' && section != 'singles'))) {
       return 'latest';
     }
-    // Playlists have no size or release year. Keep the saved song order.
-    return section == 'playlists' &&
-            (mode.startsWith('size-') || mode.startsWith('year-'))
-        ? 'latest'
-        : mode;
+    // Playlists have none of these. Keep the saved song order.
+    return section == 'playlists' && _songOnlySort(mode) ? 'latest' : mode;
   }
 
   String _libraryQualityLabelMode = AppSettings.libraryQualityLabelBitDepthOnly;
@@ -484,6 +493,13 @@ class _QueueTabState extends ConsumerState<QueueTab> {
   String? _sectionLocale;
   DateTime? _sectionDay;
   List<_LibrarySection> _cachedTrackSections = const [];
+
+  // The list of a Mornye phone's Songs, and the letter a finger asked for.
+  final _songListKey = GlobalKey();
+  final _songIndexShown = ValueNotifier(false);
+  MornyeSectionLayout? _songLayout;
+  String? _songLetterWanted;
+  bool _songLetterReading = false;
   List<UserPlaylistCollection>? _playlistIndexesSource;
   String? _playlistIndexesQuery;
   (PlaylistSort, PlaylistOrder)? _playlistIndexesSort;
@@ -695,6 +711,7 @@ class _QueueTabState extends ConsumerState<QueueTab> {
     );
     _refreshPace.dispose();
     _loadingMore.dispose();
+    _songIndexShown.dispose();
     _slideSelect.dispose();
     _hideSelectionOverlay();
     _hidePlaylistSelectionOverlay();
@@ -788,27 +805,36 @@ class _QueueTabState extends ConsumerState<QueueTab> {
     }
   }
 
-  Widget _buildSearchAction() => ValueListenableBuilder<bool>(
-    valueListenable: _searchFieldHidden,
-    builder: (context, hidden, _) {
-      final motion = AppMotion.effectsFast(
-        context,
-        const AppMotionSpec(Duration(milliseconds: 150), Curves.easeOut),
-      );
-      return AnimatedSwitcher(
-        duration: motion.duration,
-        switchInCurve: motion.curve,
-        switchOutCurve: motion.leaving,
-        child: hidden
-            ? AppIconButton(
-                key: const ValueKey('library-search-action'),
-                icon: const AppIcon(Icons.search),
-                tooltip: context.l10n.mornyeSearch,
-                onPressed: _revealSearchField,
-              )
-            : const SizedBox.shrink(),
-      );
-    },
+  Widget _buildSearchAction() => HeaderPassingAction(
+    child: ValueListenableBuilder<bool>(
+      valueListenable: _searchFieldHidden,
+      builder: (context, hidden, _) {
+        final motion = AppMotion.effectsFast(
+          context,
+          const AppMotionSpec(Duration(milliseconds: 150), Curves.easeOut),
+        );
+        return AnimatedSwitcher(
+          duration: motion.duration,
+          switchInCurve: motion.curve,
+          switchOutCurve: motion.leaving,
+          child: !hidden
+              ? const SizedBox.shrink()
+              : context.isMornye && !isDesktopPlatform
+              ? HeaderCircleButton(
+                  key: const ValueKey('library-search-action'),
+                  icon: Icons.search,
+                  tooltip: context.l10n.mornyeSearch,
+                  onPressed: _revealSearchField,
+                )
+              : AppIconButton(
+                  key: const ValueKey('library-search-action'),
+                  icon: const AppIcon(Icons.search),
+                  tooltip: context.l10n.mornyeSearch,
+                  onPressed: _revealSearchField,
+                ),
+        );
+      },
+    ),
   );
 
   // Counts and page rows arrive separately. Keep the field across both
@@ -817,7 +843,8 @@ class _QueueTabState extends ConsumerState<QueueTab> {
     key: _searchFieldKey,
     child: Builder(
       builder: (context) {
-        final edge = 16 + wideListInset(context);
+        final songs = _mornyeSongs(context);
+        final edge = touchPageMargin(context) + wideListInset(context);
         return Padding(
           padding: EdgeInsets.fromLTRB(edge, 8, edge, 0),
           child: GestureDetector(
@@ -825,7 +852,9 @@ class _QueueTabState extends ConsumerState<QueueTab> {
             child: AppSearchField(
               controller: _searchController,
               focusNode: _searchFocusNode,
-              hintText: context.l10n.librarySearchHint,
+              hintText: songs
+                  ? context.l10n.libraryFindIn(context.l10n.searchSongs)
+                  : context.l10n.librarySearchHint,
               clearTooltip: context.l10n.dialogClear,
               samplesBackdrop: false,
               onChanged: _onSearchChanged,
@@ -958,6 +987,7 @@ class _QueueTabState extends ConsumerState<QueueTab> {
       );
 
   void _resetLibraryPaging() {
+    _songLetterWanted = null;
     _pageRefresh++;
     _pager.resetPaging();
   }
@@ -1391,7 +1421,9 @@ class _QueueTabState extends ConsumerState<QueueTab> {
             loading: ids.isNotEmpty,
             key: const ValueKey('downloads-empty'),
             [
-              if (ids.isEmpty && materialPhoneLayout(context))
+              if (ids.isEmpty &&
+                  (materialPhoneLayout(context) ||
+                      context.isMornye && !isDesktopPlatform))
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: EmptyState(
@@ -1858,6 +1890,14 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                       showSearchField: showSearchField,
                     ),
                   )
+                else if (_mornyeSongs(context))
+                  AppSliverHeader.page(
+                    title: context.l10n.searchSongs,
+                    actions: _mornyeSongsToolbar(
+                      context,
+                      showSearchField: showSearchField,
+                    ),
+                  )
                 else
                   AppSliverHeader.page(
                     title: widget.librarySection == 'playlists'
@@ -1898,7 +1938,10 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                     !songsTable &&
                     !toolbarSearch &&
                     !rootToolbarSearch)
-                  _scrollingSearch,
+                  if (!_mornyeSongs(context))
+                    _scrollingSearch
+                  else if (_songsToolbarSearch(context) == null)
+                    _restsWhilePicking(context, _scrollingSearch),
 
                 // Playlists can contain online tracks or be empty. Navigation
                 // must stay reachable before any songs are downloaded or scanned.
@@ -1943,6 +1986,9 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                         LibrarySearchResults(
                           query: _searchQuery,
                           source: _filterSource,
+                          kind: _mornyeSongs(context)
+                              ? LibrarySearchKind.songs
+                              : null,
                           songList: _searchSongList(),
                           onOpenArtist: (artist) => pushPage<void>(
                             context,
@@ -2181,7 +2227,7 @@ class _QueueTabState extends ConsumerState<QueueTab> {
           l10n.queueRetryAllFailed(queue.failed),
           () => ref.read(downloadQueueProvider.notifier).retryAllFailed(),
           CupertinoIcons.arrow_clockwise,
-          const Icon(Icons.replay_rounded, size: 20),
+          Icon(context.adaptiveIcon(Icons.replay_rounded), size: 20),
           colors.primary,
         ),
       if (queue.active || queue.paused)
@@ -2204,7 +2250,7 @@ class _QueueTabState extends ConsumerState<QueueTab> {
         l10n.queueClearAll,
         () => _showClearAllDialog(context, ref, colors),
         CupertinoIcons.trash,
-        const Icon(Icons.clear_all_rounded, size: 20),
+        Icon(context.adaptiveIcon(Icons.clear_all_rounded), size: 20),
         colors.error,
       ),
     ];

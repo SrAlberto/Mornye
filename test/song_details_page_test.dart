@@ -96,14 +96,12 @@ void main() {
         'safStat' => jsonEncode({'exists': exists, 'size': 4096}),
         'readAudioMetadata' || 'readFileMetadata' => jsonEncode(tags),
         'extractCoverToFile' => jsonEncode({'error': 'No cover'}),
-        'getLyricsLRCWithSource' => jsonEncode(
-          (call.arguments as Map)['file_path'] == ''
-              ? {
-                  'lyrics': '[00:01.00]Found online\n[00:05.00]Second line',
-                  'source': 'Example Lyrics',
-                }
-              : {'lyrics': '', 'source': ''},
-        ),
+        'getLyricsLRCWithSource' => jsonEncode({'lyrics': '', 'source': ''}),
+        'getEnabledLyricsProviders' => jsonEncode(['lrclib']),
+        'getLyricsFromProvider' => jsonEncode({
+          'lyrics': '[00:01.00]Found online\n[00:05.00]Second line',
+          'sync_type': 'LINE_SYNCED',
+        }),
         _ => null,
       };
     });
@@ -165,8 +163,10 @@ void main() {
     expect(find.text('No lyrics found in this file'), findsOneWidget);
     await tester.tap(find.text('Look online'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Save lyrics'));
+    await tester.pumpAndSettle();
     expect(find.text('Found online'), findsOneWidget);
-    expect(find.text('Example Lyrics'), findsOneWidget);
+    expect(find.text('LRCLIB'), findsOneWidget);
 
     await tester.tap(find.text('Found online'));
     await tester.pumpAndSettle();
@@ -308,15 +308,16 @@ void main() {
       songs: [_song('first', 'First'), _song('second', 'Second')],
     );
     double strength() => tester
-        .widget<Opacity>(
+        .widget<FadeTransition>(
           find
               .descendant(
                 of: find.byType(PulledWords).first,
-                matching: find.byType(Opacity),
+                matching: find.byType(FadeTransition),
               )
               .first,
         )
-        .opacity;
+        .opacity
+        .value;
 
     final hand = await tester.startGesture(const Offset(300, 300));
     for (var i = 0; i < 9; i++) {

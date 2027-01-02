@@ -107,6 +107,49 @@ class SpringCurve extends Curve {
       _simulation.x(t * duration.inMicroseconds / 1e6);
 }
 
+/// Follow the control points of [source] even when a finger moves by less
+/// than Flutter's default time tolerance. Rounding the time and then easing
+/// again can otherwise hold a moving card in place for a frame.
+///
+/// An [inverse] is only defined for curves that rise monotonically.
+class MotionCubic extends Curve {
+  const MotionCubic(this.source, {this.inverse = false});
+
+  final Curve source;
+  final bool inverse;
+
+  static double _point(double t, double first, double second) {
+    final rest = 1 - t;
+    return t * (3 * rest * (rest * first + t * second) + t * t);
+  }
+
+  @override
+  double transformInternal(double t) {
+    final curve = source;
+    if (curve is! Cubic) {
+      return inverse ? curveTimeFor(curve, t) : curve.transform(t);
+    }
+    // Both axes of the page curves are monotone. Swap them to find the
+    // gesture time directly, with no second search over an eased value.
+    final x1 = inverse ? curve.b : curve.a;
+    final x2 = inverse ? curve.d : curve.c;
+    var low = 0.0;
+    var high = 1.0;
+    for (var i = 0; i < 24; i++) {
+      final mid = (low + high) / 2;
+      if (_point(mid, x1, x2) < t) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    final at = (low + high) / 2;
+    return inverse
+        ? _point(at, curve.a, curve.c)
+        : _point(at, curve.b, curve.d);
+  }
+}
+
 /// The time at which [curve], which must only rise, reaches [value].
 double curveTimeFor(Curve curve, double value) {
   if (value <= 0) return 0;
@@ -124,6 +167,45 @@ double curveTimeFor(Curve curve, double value) {
   return (low + high) / 2;
 }
 
+/// A display can still report its idle rate while delivering faster frames.
+/// Infer a shorter period only from matching ticks of this run. A held
+/// opening can have just one sample before its first visible frame.
+class _FasterFrames {
+  int _previous = 0;
+  Duration? _reported;
+  Duration? _observed;
+
+  void reset() {
+    _reported = null;
+    _observed = null;
+    _previous = 0;
+  }
+
+  Duration interval(Duration reported, Duration step, Duration? held) {
+    if (reported != _reported) {
+      reset();
+      _reported = reported;
+    }
+    final sample = held ?? step;
+    final micros = sample.inMicroseconds;
+    final period = reported.inMicroseconds;
+    final matches = (micros - _previous).abs() <= 500;
+    // Ignore small jitter and tiny partial frames around a restart.
+    if (micros >= period ~/ 4 &&
+        micros * 5 < period * 4 &&
+        (held != null || matches)) {
+      _observed = sample;
+    } else if (_observed case final observed?) {
+      // Leave half-rate ticks to the gradual catch-up below. Two long
+      // stalls, even if uneven, mean we cannot count on fast ticks now.
+      final late = observed.inMicroseconds * SteadyStartTicks._late;
+      if (micros > late && _previous > late) _observed = null;
+    }
+    _previous = step.inMicroseconds;
+    return _observed ?? reported;
+  }
+}
+
 /// Ticks that leave out the time a transition's first frames took.
 ///
 /// A new page's first frames are its heaviest, and a ticker counts the time
@@ -136,6 +218,7 @@ class SteadyStartTicks implements TickerProvider {
     this.held,
     this.enabled,
     this.smoothGaps = false,
+    this.catchUpAfter,
   });
 
   final TickerProvider vsync;
@@ -152,6 +235,10 @@ class SteadyStartTicks implements TickerProvider {
   /// over the next few ticks. Never use this to sample a finger or playback.
   final bool smoothGaps;
 
+  /// An interactive control should already be in place after a long stall.
+  /// Page entrances leave this unset to keep the full opening.
+  final Duration? catchUpAfter;
+
   /// The longest a run stays at its start: past it, waiting reads as a
   /// touch that did nothing.
   static const Duration holdLimit = Duration(milliseconds: 200);
@@ -164,9 +251,13 @@ class SteadyStartTicks implements TickerProvider {
   static const int _first = 3;
   static const Duration _opening = Duration(milliseconds: 50);
 
-  // Catch up at once on resume. A missed frame as long as the opening
-  // window can still be smoothed during a running transition.
-  static const Duration _pause = Duration(milliseconds: 100);
+  // Treat a 100 ms gap consistently when the display's frame timestamps
+  // round down. Allow the same half millisecond as for matching intervals.
+  static const Duration _pause = Duration(microseconds: 99500);
+
+  // Settings can still be around halfway through a close at 125 ms.
+  // Cover that part of the spring without extending the wall-time limit.
+  static const Duration _recovery = Duration(milliseconds: 150);
 
   // One listener for the app. It holds no reference to a page or its clocks.
   static final _visibility = _MotionVisibility();
@@ -206,8 +297,11 @@ class SteadyStartTicks implements TickerProvider {
     var frames = 0;
     var openingEnd = Duration.zero;
     var lastRegular = Duration.zero;
+    var slowerInterval = Duration.zero;
+    var slower = false;
     var shortest = _pause;
     var pending = Duration.zero;
+    final faster = smoothGaps ? _FasterFrames() : null;
     return vsync.createTicker((elapsed) {
       if (!(enabled?.call() ?? true)) {
         startedAt = null;
@@ -228,17 +322,36 @@ class SteadyStartTicks implements TickerProvider {
         leftOut = Duration.zero;
         frames = 0;
         lastRegular = Duration.zero;
+        slowerInterval = Duration.zero;
+        slower = false;
         shortest = _pause;
         pending = Duration.zero;
+        faster?.reset();
       }
       final previous = last;
       last = elapsed;
+      final step = elapsed - previous;
       if (frames == 0 && elapsed < holdLimit && (held?.call() ?? false)) {
-        // Not begun: none of the time so far counts.
+        // None of the wait counts, but it shows the display's cadence.
+        // A missed tick just as the cover arrives is then a cold gap too.
+        if (smoothGaps && step > Duration.zero && step < shortest) {
+          shortest = step;
+        }
         leftOut = elapsed;
         return;
       }
-      final step = elapsed - previous;
+      final catchUp = catchUpAfter;
+      if (catchUp != null && step >= catchUp) {
+        faster?.reset();
+        leftOut = pending = Duration.zero;
+        lastRegular = Duration.zero;
+        slowerInterval = Duration.zero;
+        slower = false;
+        shortest = _pause;
+        frames = _first;
+        onTick(elapsed);
+        return;
+      }
       if (step > Duration.zero) {
         final opening = frames < _first || previous < openingEnd;
         final onPace = lastRegular > Duration.zero;
@@ -253,16 +366,48 @@ class SteadyStartTicks implements TickerProvider {
           final display =
               displayOf(dispatcher.implicitView) ??
               dispatcher.displays.firstOrNull;
-          final frame = frameForRate(display?.refreshRate);
-          if (smoothGaps) stepLimit = frame * 1.5;
+          var frame = frameForRate(display?.refreshRate);
+          if (smoothGaps) {
+            frame = faster!.interval(
+              frame,
+              step,
+              frames == 0 && previous > Duration.zero ? shortest : null,
+            );
+            stepLimit = frame * 1.5;
+            // The reported rate can stay high after a panel slows down.
+            // Smooth one missed tick, then follow matching slower ticks.
+            // A stall can interrupt that cadence but never establish it.
+            if (step <= stepLimit || step >= _pause) {
+              slowerInterval = Duration.zero;
+              slower = false;
+            } else if (step <= frame * _late) {
+              slower = (step - slowerInterval).inMicroseconds.abs() <= 500;
+              slowerInterval = step;
+            } else if (!slower) {
+              slowerInterval = Duration.zero;
+            }
+            if (slower) {
+              frame = slowerInterval;
+              stepLimit = frame * 1.5;
+            }
+          }
           if (frames == 0) {
             // Round to the nearest frame, excluding any hold before it.
             openingEnd = previous + _opening - frame * 0.5;
           }
           late = step > frame * _late;
+          // A held route has yet to draw any motion. When its first free
+          // tick is missing, start one frame into the spring. Advancing even
+          // one and a half here more than doubles its first spatial step.
+          final missedStart =
+              smoothGaps &&
+              frames == 0 &&
+              previous > Duration.zero &&
+              shortest <= stepLimit &&
+              step > stepLimit;
           // A backgrounded sheet can have its first long gap before the
           // third tick. Let it finish instead of replaying the close.
-          if (late && !(resumed && step >= _pause)) {
+          if ((late || missedStart) && !(resumed && step >= _pause)) {
             // A cold image can stall twice. The first pause may have used up
             // the wall-clock window with only a few frames drawn. Protect the
             // remaining opening on a display that has shown a regular tick,
@@ -279,16 +424,33 @@ class SteadyStartTicks implements TickerProvider {
           }
         }
         if (smoothGaps && !trimmed) {
-          // Catch up by at most a third of each regular interval. A long
-          // pause or a new run clears the delay.
+          // Catch up by at most a third of each regular interval.
           if (step >= _pause) {
-            pending = Duration.zero;
+            faster?.reset();
+            // One stall just after a regular tick can skip most of a cold
+            // opening. Bound the visible age as well as the time since the
+            // first tick. A second stall pays back at most a third of its
+            // interval. A resume or a gap of 200 ms clears all delay.
+            final live = !resumed && step < holdLimit;
+            if (live &&
+                late &&
+                onPace &&
+                previous < holdLimit &&
+                previous - lastRegular < _opening &&
+                previous - leftOut < _recovery) {
+              pending = _defer(pending, step - stepLimit, _recovery);
+            } else if (live && pending > _opening && pending > step ~/ 3) {
+              pending -= step ~/ 3;
+            } else {
+              pending = Duration.zero;
+            }
             lastRegular = Duration.zero;
             shortest = _pause;
           } else if (step <= stepLimit) {
             lastRegular = elapsed;
             if (pending > Duration.zero) {
-              final extra = step ~/ 3;
+              // Give back a quarter of a slower frame over three ticks.
+              final extra = step ~/ (slower ? 12 : 3);
               pending = pending > extra ? pending - extra : Duration.zero;
             }
           } else if (!onPace) {
@@ -454,6 +616,8 @@ abstract final class MornyeMotion {
   static final SpringDescription _snappySpring = _spring(350, 0.15);
   static final SpringDescription _carrySpring = _spring(480, 0.15);
   static final SpringDescription _landingSpring = _spring(500, 0.22);
+  static final SpringDescription _replaceSpring = _spring(480, 0.38);
+  static final SpringDescription _stepForwardSpring = _spring(560, 0.35);
   static final SpringDescription _glassPressSpring = _spring(300, 0.25);
   static final SpringDescription _glassMorphSpring = _spring(480, 0.22);
   static final SpringDescription _effectsFastSpring = _spring(150);
@@ -512,6 +676,8 @@ abstract final class MornyeMotion {
   static final AppMotionSpec _standard = _spec(_standardSpring);
   static final AppMotionSpec _slow = _spec(_slowSpring);
   static final AppMotionSpec _snappy = _spec(_snappySpring);
+  static final AppMotionSpec _replace = _spec(_replaceSpring);
+  static final AppMotionSpec _stepForward = _spec(_stepForwardSpring);
   static final AppMotionSpec _glassPress = _spec(_glassPressSpring);
   static final AppMotionSpec _glassMorph = _spec(_glassMorphSpring);
   static final AppMotionSpec _effectsFast = _spec(_effectsFastSpring);
@@ -522,6 +688,15 @@ abstract final class MornyeMotion {
   static AppMotionSpec get standard => _standard.paced;
   static AppMotionSpec get slow => _slow.paced;
   static AppMotionSpec get snappy => _snappy.paced;
+
+  /// A glyph that grows in where another was, with a clear bounce, fitted
+  /// to the reference app: play turning to pause, a star filling.
+  static AppMotionSpec get replace => _replace.paced;
+
+  /// The player's cover coming forward as the music starts: a few points
+  /// past its size, and back. It goes back on [slow] as the music stops.
+  static AppMotionSpec get stepForward => _stepForward.paced;
+
   static AppMotionSpec get glassPress => _glassPress.paced;
   static AppMotionSpec get glassMorph => _glassMorph.paced;
   static AppMotionSpec get effectsFast => _effectsFast.paced;

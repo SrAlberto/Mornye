@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoButton, CupertinoIcons;
+import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -91,6 +92,15 @@ class _MeasuredStage extends RewindStage {
   }
 }
 
+/// Keeps the texts that are drawn on it.
+class _TextCanvas extends Fake implements Canvas {
+  final texts = <({int rows, double height})>[];
+
+  @override
+  void drawParagraph(ui.Paragraph paragraph, Offset offset) =>
+      texts.add((rows: paragraph.numberOfLines, height: paragraph.height));
+}
+
 RewindStage _storyStage(WidgetTester tester) {
   final paint = tester.widget<CustomPaint>(
     find.byWidgetPredicate(
@@ -141,6 +151,7 @@ Future<void> _open(
   double text = 1,
   TextDirection? direction,
   RewindSounds? sounds,
+  bool Function(ListeningTrack track)? inLibrary,
   Widget Function(Widget child)? around,
 }) async {
   tester.view
@@ -160,12 +171,13 @@ Future<void> _open(
         listeningRewindCoversProvider.overrideWith(
           (ref, period) async => covers,
         ),
-        // With sounds every song of the year is in the Library.
+        // With sounds, default to having every song of the year.
         shownSongsInLibraryProvider.overrideWith(
           (ref, shown) async => [
             if (sounds != null)
               for (final total in shown.totals)
-                (track: total.track, item: _owned(total.track)),
+                if (inLibrary?.call(total.track) ?? true)
+                  (track: total.track, item: _owned(total.track)),
           ],
         ),
         if (sounds != null)
@@ -276,6 +288,13 @@ Future<void> _choose(
   await tester.pumpAndSettle();
   expect(find.byType(RewindShareCard), findsOneWidget);
   await tester.runAsync(() => tester.tap(find.text(choice)));
+  await _waitForShare(tester, shared);
+}
+
+Future<void> _waitForShare(
+  WidgetTester tester,
+  Completer<String> shared,
+) async {
   await tester.pump();
   for (var i = 0; i < 200 && !shared.isCompleted; i++) {
     await tester.runAsync(
@@ -287,6 +306,8 @@ Future<void> _choose(
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   group('the Rewind stage', () {
     test('picks up the cover hue after painting fallback tones', () async {
       final covers = _Palette();
@@ -604,6 +625,108 @@ void main() {
     });
   }
 
+  group('a number that counts up', () {
+    for (final (language, rtl, write) in [
+      (
+        'English',
+        false,
+        (int n) => 'You found $n new artist${n == 1 ? '' : 's'}',
+      ),
+      ('Chinese', false, (int n) => n == 1 ? '你发现了1位新艺术家' : '你发现了 $n 位新艺术家'),
+      ('right to left', true, (int n) => 'وجدت $n من الفنانين الجدد'),
+    ]) {
+      test('keeps the title in its rows ($language)', () async {
+        final font = File('assets/fonts/GoogleSansFlex.ttf').readAsBytesSync();
+        await (FontLoader(
+          'Rewind',
+        )..addFont(Future.value(ByteData.sublistView(font)))).load();
+        final stage = RewindStage(RewindCovers())
+          ..rtl = rtl
+          ..setFonts(
+            const TextStyle(fontFamily: 'Rewind'),
+            const TextStyle(fontFamily: 'Rewind'),
+          );
+        for (final width
+            in language == 'Chinese' ? [220.0, 300.0] : [220.0, 364.0]) {
+          for (final total in [678, 1111]) {
+            var count = total;
+            final words = RewindWords(stage, [
+              RewindLine.headline(
+                write(total),
+                live: () => write(count),
+                lines: 3,
+              ),
+            ], color: const Color(0xFF000000))..layout(width);
+            ({int rows, double height}) drawn() {
+              final canvas = _TextCanvas();
+              words.paint(canvas, Offset.zero, 60);
+              return canvas.texts.single;
+            }
+
+            final whole = drawn();
+            expect(whole.rows, greaterThan(1));
+            for (count = 1; count < total; count++) {
+              expect(drawn(), whole, reason: '$count of $total at $width');
+            }
+            words.dispose();
+          }
+        }
+        stage.dispose();
+        stage.covers.dispose();
+      });
+    }
+  });
+
+  for (final (size, mornye) in [
+    (_phone, false),
+    (_phone, true),
+    (const Size(1280, 800), false),
+  ]) {
+    testWidgets('going back, a page dissolves into what it came out of '
+        '($size, Mornye: $mornye)', (tester) async {
+      await _open(tester, size: size, mornye: mornye, still: false);
+      await _run(tester, 1);
+      Future<ByteData> picture() async => (await tester.runAsync(() async {
+        final layer =
+            tester.binding.renderViews.single.debugLayer! as OffsetLayer;
+        final image = await layer.toImage(Offset.zero & size, pixelRatio: .1);
+        final pixels = await image.toByteData();
+        image.dispose();
+        return pixels!;
+      }))!;
+      // The doors, the ranking of the artists and the ranking of the songs.
+      for (final page in [4, 5, 8]) {
+        while (_page(tester) < page + 2) {
+          await _next(tester);
+          await _run(tester, .8);
+        }
+        await _next(tester, back: true);
+        await _run(tester, .3);
+        var last = await picture();
+        for (var frame = 0; frame < 30; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final now = await picture();
+          var changed = 0;
+          for (var i = 0; i < now.lengthInBytes; i += 4) {
+            var by = 0;
+            for (var part = 0; part < 3; part++) {
+              by += (now.getUint8(i + part) - last.getUint8(i + part)).abs();
+            }
+            if (by > 90) changed++;
+          }
+          expect(
+            changed * 400 / now.lengthInBytes,
+            lessThan(2),
+            reason: 'percent of the window, page $page, frame $frame',
+          );
+          last = now;
+        }
+        await _run(tester, .2);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('a page names what its period holds', (tester) async {
     await _open(tester, period: ListeningRewindPeriod.weeks);
     // The pages about a whole year are not part of four weeks.
@@ -843,6 +966,107 @@ void main() {
     });
   }
 
+  testWidgets(
+    'a missing cover cannot block sharing or delay a different page',
+    (tester) async {
+      const cover = 'file:///rewind-unresponsive.png';
+      final cache = PaintingBinding.instance.imageCache;
+      final provider = coverImageProvider(
+        cover,
+        cacheWidth: RewindCovers.small,
+      )!;
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final picture = Completer<ImageInfo>();
+      cache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(picture.future),
+      );
+      addTearDown(() => cache.evict(key));
+      final pictures = RewindCovers();
+      addTearDown(pictures.dispose);
+      pictures.beginPaint();
+      pictures.of(cover);
+      pictures.endPaint();
+      var done = false;
+      unawaited(pictures.waitForPictures().then((_) => done = true));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(done, isFalse);
+      await tester.pump(const Duration(milliseconds: 1200));
+      expect(done, isTrue);
+      pictures.beginPaint();
+      pictures.endPaint();
+      pictures.of(cover);
+      await pictures.waitForPictures();
+    },
+  );
+
+  testWidgets('a summary PNG waits for the actual song and artist cover', (
+    tester,
+  ) async {
+    const cover = 'file:///rewind-late-share.png';
+    final cache = PaintingBinding.instance.imageCache;
+    final picture = Completer<ImageInfo>();
+    final provider = coverImageProvider(cover, cacheWidth: RewindCovers.small)!;
+    final key = await provider.obtainKey(ImageConfiguration.empty);
+    cache.putIfAbsent(key, () => OneFrameImageStreamCompleter(picture.future));
+    addTearDown(() => cache.evict(key));
+    await _open(
+      tester,
+      rewind: rewindOf([
+        ...listeningYear(covers: [cover]),
+        for (var i = 20; i < 23; i++)
+          listeningRow(
+            listeningToday,
+            i,
+            1,
+            artwork: 'file:///rewind-gone-$i.png',
+          ),
+      ], ListeningRewindPeriod.year),
+    );
+    final shared = _shareTarget(tester);
+    await _toEnd(tester);
+    await tester.tap(find.text('Share'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(find.text('Share summary card')));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(shared.isCompleted, isFalse);
+
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawColor(const Color(0xFF12B85F), BlendMode.src);
+    final drawn = recorder.endRecording();
+    final image = (await tester.runAsync(() => drawn.toImage(4, 4)))!;
+    drawn.dispose();
+    picture.complete(ImageInfo(image: image));
+    await _waitForShare(tester, shared);
+    final path = await shared.future;
+    final data = await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(
+        await File(path).readAsBytes(),
+      );
+      final png = (await codec.getNextFrame()).image;
+      final pixels = await png.toByteData();
+      png.dispose();
+      codec.dispose();
+      return pixels;
+    });
+    // Centers of the first artist shape and the first song's square.
+    for (final (x, y) in [(79, 277), (67, 404)]) {
+      expect(data!.getUint32((y * 3 * 1080 + x * 3) * 4), 0x12B85FFF);
+    }
+    // All four digits can use the remaining cover even when each was
+    // assigned exactly one file and the other three could not load.
+    for (var i = 0; i < 4; i++) {
+      final start = 29 + i * 77;
+      final colored = [
+        for (var y = 60; y < 140; y += 4)
+          for (var x = start; x < start + 68; x += 4)
+            if (data!.getUint32((y * 3 * 1080 + x * 3) * 4) == 0x12B85FFF) x,
+      ];
+      expect(colored, isNotEmpty, reason: 'Digit $i lost its cover');
+    }
+  });
+
   testWidgets('a failed card share says so inside the sheet', (tester) async {
     await _open(tester);
     final shared = _shareTarget(
@@ -985,6 +1209,76 @@ void main() {
         await tester.pumpWidget(const SizedBox());
         await hear(tester, () => later.voices.every((deck) => deck.disposed));
       });
+    }
+
+    testWidgets(
+      'a missing top track keeps its ranking while another song plays',
+      (tester) async {
+        final sounds = RewindSounds();
+        final rewind = rewindOf(listeningYear(), ListeningRewindPeriod.year);
+        final top = rewind.summary.tracks.first.track;
+        sounds.broken.add(top.key);
+        await _open(tester, rewind: rewind, sounds: sounds);
+        await hear(tester, () => sounds.playing.isNotEmpty);
+        while (!_told(tester).contains('Your top song')) {
+          await _next(tester);
+        }
+        await _run(tester, .25);
+        await hear(tester, () => caption() != null);
+        // The previous page can still be audible during the crossfade.
+        await _run(tester, 1);
+        await hear(tester, () => sounds.playing.length == 1);
+        final heard = rewind.summary.tracks
+            .singleWhere((song) => song.track.key == sounds.playing.single)
+            .track;
+        expect(heard.key, isNot(top.key));
+        expect(caption(), '${heard.title} · ${heard.artist}');
+        expect(_told(tester), contains(top.title));
+        expect(rewind.summary.tracks.first.track.key, top.key);
+        await tester.pumpWidget(const SizedBox());
+        await hear(tester, () => sounds.voices.every((deck) => deck.disposed));
+      },
+    );
+
+    for (final broken in [false, true]) {
+      testWidgets(
+        'searches past the highlights only when needed (broken: $broken)',
+        (tester) async {
+          final sounds = RewindSounds();
+          final rewind = rewindOf([
+            for (var i = 0; i < 183; i++)
+              listeningRow(DateTime(2026), i, 200 - i)
+                ..['artist'] = 'Artist $i'
+                ..['album'] = 'Album $i',
+          ], ListeningRewindPeriod.year);
+          final checked = <String>[];
+          final first = rewind.summary.tracks.first.track;
+          final other = rewind.summary.tracks[125].track;
+          if (broken) sounds.broken.add(first.key);
+          await _open(
+            tester,
+            rewind: rewind,
+            sounds: sounds,
+            inLibrary: (track) {
+              checked.add(track.key);
+              return track.key == other.key || broken && track.key == first.key;
+            },
+          );
+          await hear(tester, () => sounds.playing.isNotEmpty);
+          expect(sounds.playing, [other.key]);
+          expect(caption(), '${other.title} · ${other.artist}');
+          expect(checked.toSet(), hasLength(checked.length));
+          expect(
+            checked,
+            isNot(contains(rewind.summary.tracks.last.track.key)),
+          );
+          await tester.pumpWidget(const SizedBox());
+          await hear(
+            tester,
+            () => sounds.voices.every((deck) => deck.disposed),
+          );
+        },
+      );
     }
 
     testWidgets('has no button without a song in the Library', (tester) async {

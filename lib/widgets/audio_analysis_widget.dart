@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/services/audio_analysis_jobs.dart';
 import 'package:mornye/services/audio_analysis_cache.dart';
@@ -24,6 +25,8 @@ import 'package:mornye/services/audio_compare_engine.dart';
 import 'package:mornye/services/audio_file_open_service.dart'
     show openAudioExtensions;
 import 'package:mornye/services/network_audio_analysis_input.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/track_card.dart' show RowChevron;
 import 'package:mornye/widgets/desktop/desktop_info_section.dart';
 import 'package:mornye/widgets/desktop/desktop_page_controls.dart';
 import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
@@ -634,7 +637,10 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(Icons.error_outline, color: cs.onErrorContainer),
+              Icon(
+                context.adaptiveIcon(Icons.error_outline),
+                color: cs.onErrorContainer,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
@@ -668,7 +674,7 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
           onHighlightChanged: onHighlightChanged,
           borderRadius: BorderRadius.circular(20),
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(context.isMornye ? 16 : 20),
             child: Row(
               children: [
                 Expanded(
@@ -694,7 +700,13 @@ class _AudioAnalysisCardState extends State<AudioAnalysisCard> {
                     ],
                   ),
                 ),
-                Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
+                if (context.isMornye && !isDesktopPlatform)
+                  const RowChevron()
+                else
+                  Icon(
+                    context.adaptiveIcon(Icons.chevron_right),
+                    color: cs.onSurfaceVariant,
+                  ),
               ],
             ),
           ),

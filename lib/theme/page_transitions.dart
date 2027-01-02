@@ -11,6 +11,7 @@ import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/widgets/player_underlay.dart' show PageRecede;
 import 'package:mornye/widgets/repainting_scale_transition.dart';
 import 'package:mornye/widgets/repainting_slide_transition.dart';
+import 'package:mornye/widgets/tv/tv_room.dart';
 
 // Every map avoids Flutter's Android default,
 // PredictiveBackPageTransitionsBuilder: its gesture detector mis-routes the
@@ -65,10 +66,14 @@ class SteadyPageRoute<T> extends MaterialPageRoute<T> with SteadyStartRoute<T> {
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
-  ) => PageRecede(
-    fill: Theme.of(context).scaffoldBackgroundColor,
-    child: super.buildPage(context, animation, secondaryAnimation),
-  );
+  ) {
+    final page = super.buildPage(context, animation, secondaryAnimation);
+    if (tvRoom(context)) return TvPageFrame(child: page);
+    return PageRecede(
+      fill: Theme.of(context).scaffoldBackgroundColor,
+      child: page,
+    );
+  }
 }
 
 /// Flies covers between the pages of one navigator. Material's own path grows
@@ -92,7 +97,8 @@ class PageScalePolicy extends InheritedWidget {
   static bool _lowEndOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<PageScalePolicy>()?.lowEnd ==
           true ||
-      MaterialMotionScope.of(context) == MaterialMotionTier.low;
+      MaterialMotionScope.of(context, MotionArea.pages) ==
+          MaterialMotionTier.low;
 
   /// Scale live content directly when a full-screen filter is too costly.
   static FilterQuality? filterFor(BuildContext context) =>
@@ -145,6 +151,7 @@ class MaterialTabTransition extends StatelessWidget {
     final background = Theme.of(context).scaffoldBackgroundColor;
     final zoom = MaterialMotionScope.of(
       context,
+      MotionArea.pages,
     ).atLeast(MaterialMotionTier.mid);
     final veiled = background.a == 1;
     final direct = veiled && PageScalePolicy._lowEndOf(context);
@@ -342,7 +349,7 @@ class _ArrivingFade extends Curve {
 
   @override
   double transformInternal(double t) {
-    final way = Easing.standard.transform(t);
+    final way = MaterialPhonePageTransitionsBuilder.drawIn.transform(t);
     final opacity = way / MaterialPhonePageTransitionsBuilder._solidAt;
     return opacity < 1 ? opacity : 1;
   }
@@ -375,7 +382,12 @@ class MaterialPhonePageTransitionsBuilder extends PageTransitionsBuilder {
 
   static const double _scrim = 0.32;
 
-  static final Animatable<double> _move = CurveTween(curve: Easing.standard);
+  /// Normal pages and pages opened from cards follow the same back gesture.
+  static const Curve drawIn = MotionCubic(Easing.standard);
+  static const Curve slideOff = MotionCubic(Curves.easeInCubic);
+  static const _dragTime = MotionCubic(Easing.standard, inverse: true);
+
+  static final Animatable<double> _move = CurveTween(curve: drawIn);
 
   /// How much of its way in the arriving page has made when it is solid.
   static const double _solidAt = 0.75;
@@ -406,7 +418,7 @@ class MaterialPhonePageTransitionsBuilder extends PageTransitionsBuilder {
   static final Animatable<double> _reveal = Tween<double>(
     begin: _revealVeil,
     end: 0,
-  ).chain(CurveTween(curve: Curves.easeInCubic));
+  ).chain(CurveTween(curve: slideOff));
 
   static final Animatable<double> _uncover = Tween<double>(
     begin: 1,
@@ -424,7 +436,7 @@ class MaterialPhonePageTransitionsBuilder extends PageTransitionsBuilder {
   /// The value of a page's animation for a back swipe at [progress]: the
   /// card draws in evenly under the finger.
   static double backSwipeValue(double progress) =>
-      1 - curveTimeFor(Easing.standard, _backPreview * progress.clamp(0, 1));
+      1 - _dragTime.transform(_backPreview * progress.clamp(0, 1));
 
   @override
   Duration get transitionDuration => _duration;
@@ -625,7 +637,8 @@ class _PhonePageTransitionState extends State<_PhonePageTransition> {
     // can rasterize every glyph at a different size on each frame.
     final slideOnly =
         !isAndroidTv &&
-        MaterialMotionScope.of(context) == MaterialMotionTier.low;
+        MaterialMotionScope.of(context, MotionArea.pages) ==
+            MaterialMotionTier.low;
     final width = MediaQuery.sizeOf(context).width;
     final direction = Directionality.of(context) == TextDirection.rtl ? -1 : 1;
     double shift(double fraction, double limit) =>
@@ -810,7 +823,7 @@ class _LeavingCard extends AnimatedWidget {
   @override
   Widget build(BuildContext context) {
     final time = progress.value;
-    final back = time > 0 ? Easing.standard.transform(time) : 0.0;
+    final back = MaterialPhonePageTransitionsBuilder.drawIn.transform(time);
     final drawnIn = slideOnly
         ? 0.0
         : time > 0
@@ -832,9 +845,10 @@ class _LeavingCard extends AnimatedWidget {
     // Outlined as it draws in, so it stays apart from the page below even
     // where both are the same black.
     final outline = Theme.of(context).colorScheme.outlineVariant;
-    // The back swipe already maps the finger through the inverse of
-    // Easing.standard. Use that curve for a direct, size-preserving slide.
-    final distance = slideOnly ? back : Curves.easeInCubic.transform(time);
+    // The finger already maps through the inverse of the draw-in curve.
+    final distance = slideOnly
+        ? back
+        : MaterialPhonePageTransitionsBuilder.slideOff.transform(time);
     return FractionalTranslation(
       translation: Offset(distance * direction, 0),
       child: Transform.scale(

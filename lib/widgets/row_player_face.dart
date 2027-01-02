@@ -10,7 +10,8 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/routes/now_playing_route.dart'
     show NowPlayingRoute, kNowPlayingArtworkHeroTag;
-import 'package:mornye/routes/player_morph.dart' show PlayerMorphCopy;
+import 'package:mornye/routes/player_morph.dart'
+    show PlayerMorphCopy, playerMorphTitleStyle;
 import 'package:mornye/screens/onboarding/onboarding_motion.dart';
 import 'package:mornye/screens/onboarding/onboarding_shapes.dart';
 import 'package:mornye/theme/app_motion.dart';
@@ -200,13 +201,18 @@ class _RowPlayerFaceState extends ConsumerState<RowPlayerFace> {
     final textTheme = Theme.of(context).textTheme;
     final ink = scheme.onPrimaryContainer;
     final copy = PlayerMorphCopy.maybeOf(context);
-    final held = copy == null || copy.held ? 1.0 : 0.0;
+    final held = copy?.lines ?? 1.0;
     final own = (copy?.fading ?? 1) * (1 - segment(look, 0, .45));
     final dockTitle = textTheme.bodyLarge!.copyWith(
       fontWeight: FontWeight.w600,
       color: scheme.onSurface,
     );
-    final rowTitle = rowPlayerTitleStyle(textTheme).copyWith(color: ink);
+    // Over a growing player its letters turn into the page's.
+    final rowTitle = playerMorphTitleStyle(
+      textTheme,
+      rowPlayerTitleStyle(textTheme),
+      copy?.fading ?? 1,
+    ).copyWith(color: ink);
     // A row names the chapter, the floating card the file it is in.
     final chapter = window == null || window.chapter < 0
         ? null
@@ -693,6 +699,7 @@ class _PauseButton extends ConsumerWidget {
       duration: morph.duration,
       curve: morph.curve,
       builder: (context, radius, child) => Material(
+        animationDuration: Duration.zero,
         color: scheme.primary,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(

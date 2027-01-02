@@ -245,6 +245,72 @@ class _ThemePreviewCard extends StatelessWidget {
   }
 }
 
+/// Which animations play: what suits the device, all of them, or the parts
+/// turned on in the rows below.
+class _AnimationChoiceRow extends ConsumerWidget {
+  const _AnimationChoiceRow();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final choice = ref.watch(settingsProvider.select((s) => s.animationChoice));
+    return SettingsSegmentedRow(
+      icon: Icons.auto_awesome_motion_outlined,
+      title: l10n.appearanceAnimations,
+      // The system's request for less motion wins over every choice here.
+      description: MaterialMotionScope.reduced(context)
+          ? l10n.appearanceAnimationsReduced
+          : switch (choice) {
+              AnimationChoice.automatic =>
+                l10n.appearanceAnimationsAutomaticHint,
+              AnimationChoice.all => l10n.appearanceAnimationsAllHint,
+              AnimationChoice.custom => l10n.appearanceAnimationsCustomHint,
+            },
+      labels: {
+        AnimationChoice.automatic.name: l10n.appearanceAnimationsAutomatic,
+        AnimationChoice.all.name: l10n.appearanceAnimationsAll,
+        AnimationChoice.custom.name: l10n.appearanceAnimationsCustom,
+      },
+      selected: choice.name,
+      onChanged: (name) => ref
+          .read(settingsProvider.notifier)
+          .setAnimationChoice(AnimationChoice.values.byName(name)),
+    );
+  }
+}
+
+String _motionAreaTitle(AppLocalizations l10n, MotionArea area) =>
+    switch (area) {
+      MotionArea.pages => l10n.appearanceAnimationsPages,
+      MotionArea.player => l10n.appearanceAnimationsPlayer,
+      MotionArea.lyrics => l10n.appearanceAnimationsLyrics,
+      MotionArea.pictures => l10n.appearanceAnimationsPictures,
+      MotionArea.details => l10n.appearanceAnimationsDetails,
+    };
+
+class _MotionAreaSetting extends ConsumerWidget {
+  const _MotionAreaSetting(this.area);
+
+  final MotionArea area;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => SettingsSwitchItem(
+    title: _motionAreaTitle(context.l10n, area),
+    subtitle: switch (area) {
+      MotionArea.pages => context.l10n.appearanceAnimationsPagesHint,
+      MotionArea.player => context.l10n.appearanceAnimationsPlayerHint,
+      MotionArea.lyrics => context.l10n.appearanceAnimationsLyricsHint,
+      MotionArea.pictures => context.l10n.appearanceAnimationsPicturesHint,
+      MotionArea.details => context.l10n.appearanceAnimationsDetailsHint,
+    },
+    value: ref.watch(
+      settingsProvider.select((s) => !s.animationsOff.contains(area)),
+    ),
+    onChanged: (on) =>
+        ref.read(settingsProvider.notifier).setAnimationsIn(area, on),
+  );
+}
+
 class _AnimationSpeedRow extends ConsumerWidget {
   const _AnimationSpeedRow();
 
@@ -644,123 +710,6 @@ class _MornyeAccentPicker extends StatelessWidget {
   }
 }
 
-class _ColorPalettePicker extends StatelessWidget {
-  final int currentColor;
-  final ValueChanged<Color> onColorSelected;
-  const _ColorPalettePicker({
-    required this.currentColor,
-    required this.onColorSelected,
-  });
-
-  static const _colors = [
-    Color(0xFF1DB954),
-    Color(0xFF6750A4),
-    Color(0xFF0061A4),
-    Color(0xFF006E1C),
-    Color(0xFFBA1A1A),
-    Color(0xFF984061),
-    Color(0xFF7D5260),
-    Color(0xFF006874),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: _colors.map((color) {
-          final isSelected = color.toARGB32() == currentColor;
-          final colorHex = color
-              .toARGB32()
-              .toRadixString(16)
-              .padLeft(8, '0')
-              .toUpperCase();
-          return Padding(
-            padding: const EdgeInsetsDirectional.only(end: 12),
-            child: Semantics(
-              button: true,
-              selected: isSelected,
-              label: context.l10n.appearanceSelectAccentColor(colorHex),
-              // A swatch gives under the finger, as the icon tiles do.
-              child: PhonePressGive(
-                child: TvTapTarget(
-                  onTap: () => onColorSelected(color),
-                  child: _ColorPaletteItem(
-                    color: color,
-                    isSelected: isSelected,
-                  ),
-                ),
-              ),
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-}
-
-class _ColorPaletteItem extends StatelessWidget {
-  final Color color;
-  final bool isSelected;
-
-  const _ColorPaletteItem({required this.color, required this.isSelected});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: color,
-      brightness: Theme.of(context).brightness,
-    );
-    final size = 64.0;
-
-    return Stack(
-      children: [
-        Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(borderRadius: BorderRadius.circular(20)),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Expanded(child: Container(color: scheme.primaryContainer)),
-                    Expanded(child: Container(color: scheme.tertiaryContainer)),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Container(color: scheme.secondaryContainer),
-                    ),
-                    Expanded(child: Container(color: scheme.surfaceContainer)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (isSelected)
-          Positioned.fill(
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                ),
-                child: AppIcon(Icons.check, size: 16, color: scheme.primary),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
 class _ThemeModeSelector extends StatelessWidget {
   final ThemeMode currentMode;
   final ValueChanged<ThemeMode> onChanged;
@@ -778,7 +727,13 @@ class _ThemeModeSelector extends StatelessWidget {
         ThemeMode.dark: context.l10n.appearanceThemeDark,
       };
       return Padding(
-        padding: settingsRowPadding(context, const EdgeInsets.all(12)),
+        padding: settingsRowPadding(
+          context,
+          EdgeInsets.symmetric(
+            horizontal: context.tokens.rowPaddingH,
+            vertical: 12,
+          ),
+        ),
         child: MornyeSegmentedControl(
           labels: labels.values.toList(),
           selectedIndex: labels.keys.toList().indexOf(currentMode),

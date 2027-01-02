@@ -169,6 +169,7 @@ extension _TrackMetadataMenu on _TrackMetadataScreenState {
           kind: MenuKind.album,
           onTap: () => navigateToAlbum(
             screenContext,
+            askFirst: true,
             albumName: albumName,
             artistName: albumArtist ?? artistName,
             coverUrl: _coverUrl,
@@ -658,7 +659,10 @@ extension _TrackMetadataMenu on _TrackMetadataScreenState {
       width: size,
       height: size,
       color: colorScheme.surfaceContainerHighest,
-      child: Icon(Icons.music_note, color: colorScheme.onSurfaceVariant),
+      child: Icon(
+        context.adaptiveIcon(Icons.music_note),
+        color: colorScheme.onSurfaceVariant,
+      ),
     );
 
     if (_coverUrl != null) {

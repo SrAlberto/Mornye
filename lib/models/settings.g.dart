@@ -42,6 +42,8 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
   playbackNormalizationMode: json['playbackNormalizationMode'] == null
       ? 'track'
       : playbackNormalizationModeFromJson(json['playbackNormalizationMode']),
+  playbackNormalizationAutomatic:
+      json['playbackNormalizationAutomatic'] as bool? ?? false,
   playbackNormalizationBoost:
       json['playbackNormalizationBoost'] as bool? ?? false,
   playbackGain: json['playbackGain'] == null
@@ -52,6 +54,7 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
       ? 80
       : loudVolumeLevelFromJson(json['loudVolumeLevel']),
   pauseOnMute: json['pauseOnMute'] as bool? ?? true,
+  pauseOnSleep: json['pauseOnSleep'] as bool? ?? false,
   headphoneResume: readHeadphoneResume(json, 'headphoneResume') == null
       ? 'off'
       : headphoneResumeFromJson(readHeadphoneResume(json, 'headphoneResume')),
@@ -127,6 +130,7 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
   spatialAudio: json['spatialAudio'] as bool? ?? true,
   windowsDolbyEngine: json['windowsDolbyEngine'] as bool? ?? true,
   windowsDolbyLoudness: json['windowsDolbyLoudness'] as String? ?? 'match',
+  queuePlaysFirst: json['queuePlaysFirst'] as bool? ?? false,
   queueNoDuplicates: json['queueNoDuplicates'] as bool? ?? false,
   queueLocked: json['queueLocked'] as bool? ?? false,
   exclusiveOutput: json['exclusiveOutput'] as bool? ?? false,
@@ -165,6 +169,10 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
   autoHideLyricsControlsWithAccessibility:
       json['autoHideLyricsControlsWithAccessibility'] as bool? ?? false,
   compactPlayer: json['compactPlayer'] as bool? ?? false,
+  songMixer: json['songMixer'] as bool? ?? true,
+  songMixerModel: json['songMixerModel'] as bool? ?? true,
+  songMixerSplit: json['songMixerSplit'] as bool? ?? true,
+  songMixerUpright: json['songMixerUpright'] as bool? ?? false,
   isFirstLaunch: json['isFirstLaunch'] as bool? ?? true,
   checkForUpdates: json['checkForUpdates'] as bool? ?? true,
   updateChannel: json['updateChannel'] as String? ?? 'stable',
@@ -187,7 +195,12 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
   libraryAlbumSortMode: json['libraryAlbumSortMode'] == null
       ? 'a-z'
       : libraryAlbumSortModeFromJson(json['libraryAlbumSortMode']),
-  libraryArtistShowsSongs: json['libraryArtistShowsSongs'] as bool? ?? false,
+  libraryArtistSort: json['libraryArtistSort'] == null
+      ? 'a-z'
+      : libraryArtistSortFromJson(json['libraryArtistSort']),
+  libraryArtistAlbumSort: json['libraryArtistAlbumSort'] == null
+      ? 'year-desc'
+      : libraryArtistAlbumSortFromJson(json['libraryArtistAlbumSort']),
   libraryArtistGrouping:
       $enumDecodeNullable(
         _$LibraryArtistGroupingEnumMap,
@@ -266,6 +279,7 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
   hideStatusBar: json['hideStatusBar'] as bool? ?? false,
   seasonalDecoration: json['seasonalDecoration'] as bool? ?? true,
   desktopSongsTable: json['desktopSongsTable'] as bool? ?? true,
+  mornyeSongFormat: json['mornyeSongFormat'] as bool? ?? false,
   desktopPlayerExpanded: json['desktopPlayerExpanded'] as bool? ?? false,
   borderlessTitleBarAutoHide:
       $enumDecodeNullable(
@@ -287,6 +301,16 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
   animationSpeed: json['animationSpeed'] == null
       ? 1
       : animationSpeedFromJson(json['animationSpeed']),
+  animationChoice:
+      $enumDecodeNullable(
+        _$AnimationChoiceEnumMap,
+        json['animationChoice'],
+        unknownValue: AnimationChoice.automatic,
+      ) ??
+      AnimationChoice.automatic,
+  animationsOff: json['animationsOff'] == null
+      ? const {}
+      : motionAreasFromJson(json['animationsOff']),
   extensionVerificationBrowserMode:
       json['extensionVerificationBrowserMode'] as String? ?? 'in_app_first',
   locale: json['locale'] as String? ?? 'system',
@@ -366,6 +390,7 @@ AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => AppSettings(
   lyricsRomanize: readLyricsRomanize(json, 'lyricsRomanize') as bool? ?? true,
   lyricsRomanizedMainLine: json['lyricsRomanizedMainLine'] as bool? ?? false,
   lyricsAiWordSync: json['lyricsAiWordSync'] as bool? ?? false,
+  lyricsTimeWords: json['lyricsTimeWords'] as bool? ?? false,
   lyricsTranslationSaveTo: json['lyricsTranslationSaveTo'] == null
       ? lyricsTranslationSaveToSongFile
       : lyricsTranslationSaveToFromJson(json['lyricsTranslationSaveTo']),
@@ -408,11 +433,13 @@ Map<String, dynamic> _$AppSettingsToJson(
   'playbackNormalization': instance.playbackNormalization,
   'playbackNormalizationPreamp': instance.playbackNormalizationPreamp,
   'playbackNormalizationMode': instance.playbackNormalizationMode,
+  'playbackNormalizationAutomatic': instance.playbackNormalizationAutomatic,
   'playbackNormalizationBoost': instance.playbackNormalizationBoost,
   'playbackGain': instance.playbackGain,
   'confirmLoudVolume': instance.confirmLoudVolume,
   'loudVolumeLevel': instance.loudVolumeLevel,
   'pauseOnMute': instance.pauseOnMute,
+  'pauseOnSleep': instance.pauseOnSleep,
   'headphoneResume': instance.headphoneResume,
   'shuffleLibraryWhenEmpty': instance.shuffleLibraryWhenEmpty,
   'stopWhenClearedFromRecents': instance.stopWhenClearedFromRecents,
@@ -457,6 +484,7 @@ Map<String, dynamic> _$AppSettingsToJson(
   'spatialAudio': instance.spatialAudio,
   'windowsDolbyEngine': instance.windowsDolbyEngine,
   'windowsDolbyLoudness': instance.windowsDolbyLoudness,
+  'queuePlaysFirst': instance.queuePlaysFirst,
   'queueNoDuplicates': instance.queueNoDuplicates,
   'queueLocked': instance.queueLocked,
   'exclusiveOutput': instance.exclusiveOutput,
@@ -480,6 +508,10 @@ Map<String, dynamic> _$AppSettingsToJson(
   'autoHideLyricsControlsWithAccessibility':
       instance.autoHideLyricsControlsWithAccessibility,
   'compactPlayer': instance.compactPlayer,
+  'songMixer': instance.songMixer,
+  'songMixerModel': instance.songMixerModel,
+  'songMixerSplit': instance.songMixerSplit,
+  'songMixerUpright': instance.songMixerUpright,
   'isFirstLaunch': instance.isFirstLaunch,
   'checkForUpdates': instance.checkForUpdates,
   'updateChannel': instance.updateChannel,
@@ -497,7 +529,8 @@ Map<String, dynamic> _$AppSettingsToJson(
   'historyFilterMode': instance.historyFilterMode,
   'historySortMode': instance.historySortMode,
   'libraryAlbumSortMode': instance.libraryAlbumSortMode,
-  'libraryArtistShowsSongs': instance.libraryArtistShowsSongs,
+  'libraryArtistSort': instance.libraryArtistSort,
+  'libraryArtistAlbumSort': instance.libraryArtistAlbumSort,
   'libraryArtistGrouping':
       _$LibraryArtistGroupingEnumMap[instance.libraryArtistGrouping]!,
   'defaultLibraryView': instance.defaultLibraryView,
@@ -535,6 +568,7 @@ Map<String, dynamic> _$AppSettingsToJson(
   'hideStatusBar': instance.hideStatusBar,
   'seasonalDecoration': instance.seasonalDecoration,
   'desktopSongsTable': instance.desktopSongsTable,
+  'mornyeSongFormat': instance.mornyeSongFormat,
   'desktopPlayerExpanded': instance.desktopPlayerExpanded,
   'borderlessTitleBarAutoHide':
       _$BorderlessTitleBarAutoHideEnumMap[instance.borderlessTitleBarAutoHide]!,
@@ -542,6 +576,8 @@ Map<String, dynamic> _$AppSettingsToJson(
       _$DesktopCloseBehaviorEnumMap[instance.desktopCloseBehavior]!,
   'interfaceScale': instance.interfaceScale,
   'animationSpeed': instance.animationSpeed,
+  'animationChoice': _$AnimationChoiceEnumMap[instance.animationChoice]!,
+  'animationsOff': motionAreasToJson(instance.animationsOff),
   'extensionVerificationBrowserMode': instance.extensionVerificationBrowserMode,
   'locale': instance.locale,
   'lyricsMode': instance.lyricsMode,
@@ -598,6 +634,7 @@ Map<String, dynamic> _$AppSettingsToJson(
   'lyricsRomanize': instance.lyricsRomanize,
   'lyricsRomanizedMainLine': instance.lyricsRomanizedMainLine,
   'lyricsAiWordSync': instance.lyricsAiWordSync,
+  'lyricsTimeWords': instance.lyricsTimeWords,
   'lyricsTranslationSaveTo': instance.lyricsTranslationSaveTo,
   'lyricsTranslationAutoSave': instance.lyricsTranslationAutoSave,
   'lyricsTranslateDownloads': instance.lyricsTranslateDownloads,
@@ -657,6 +694,12 @@ const _$DesktopCloseBehaviorEnumMap = {
   DesktopCloseBehavior.quit: 'quit',
   DesktopCloseBehavior.whileActive: 'whileActive',
   DesktopCloseBehavior.always: 'always',
+};
+
+const _$AnimationChoiceEnumMap = {
+  AnimationChoice.automatic: 'automatic',
+  AnimationChoice.all: 'all',
+  AnimationChoice.custom: 'custom',
 };
 
 const _$LockScreenLyricsPreferenceEnumMap = {

@@ -25,6 +25,7 @@ import 'package:mornye/services/metadata_persistence_service.dart';
 import 'package:mornye/services/network_file_editor.dart';
 import 'package:mornye/services/local_track_redownload_service.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/player_lyrics_persistence.dart';
 import 'package:mornye/services/ffmpeg_reenrich.dart';
 import 'package:mornye/services/re_enrich_undo.dart';
 import 'package:mornye/services/song_lyrics_check.dart';
@@ -33,8 +34,10 @@ import 'package:mornye/utils/int_utils.dart';
 import 'package:mornye/utils/lyrics_metadata_helper.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/utils/string_utils.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart' show AppDialogSize;
 import 'package:mornye/widgets/batch_progress_dialog.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/lyrics_finder/find_lyrics_batch.dart';
 import 'package:mornye/widgets/re_enrich_field_dialog.dart';
 import 'package:mornye/widgets/re_enrich_candidate_sheet.dart';
 import 'package:mornye/widgets/re_enrich_review_sheet.dart';
@@ -381,7 +384,13 @@ Future<void> _reEnrichLocalTracks(
     pickedCovers: pickedCovers,
   );
   try {
-    await SheetFlow.run(context, run.start);
+    await SheetFlow.run(
+      context,
+      run.start,
+      dialogSize: task == ReEnrichTask.findLyrics
+          ? AppDialogSize.wide
+          : AppDialogSize.medium,
+    );
   } finally {
     await run.covers.dispose();
   }
@@ -654,7 +663,8 @@ class _ReEnrichRun {
     return true;
   }
 
-  /// Asks before looking up lyrics, or says why there is nothing to look up.
+  /// Shows what is found for the songs without lyrics and writes only what the
+  /// person agrees to, or says why there is nothing to look up.
   Future<void> _findLyrics(SheetFlow flow) async {
     final wanted = [
       for (final item in selected)
@@ -670,18 +680,51 @@ class _ReEnrichRun {
       );
       return _giveUp();
     }
-    final question = flow.question(
-      title: l10n.selectionFindLyrics,
-      message: [
-        l10n.findLyricsConfirm(wanted.length),
-        if (skipped > 0) l10n.findLyricsSkipped(skipped),
-      ].join('\n\n'),
-      confirmLabel: l10n.selectionFindLyrics,
+    // The backend's provider list follows the lyrics settings.
+    await runner.beginPhase();
+    if (!context.mounted) return;
+    final agreed = await findLyricsForSongs(
+      context,
+      flow,
+      [
+        for (final item in wanted)
+          LyricsBatchSong.local(
+            container,
+            item,
+            spotifyId: runner.sourceTrackIds[item.id] ?? '',
+          ),
+      ],
+      hasLyrics: (item) =>
+          runner.hasLyrics(item.filePath, local: item.filePath),
+      onHide: _hide,
+      save: (flow, answer) async {
+        final kept = skipped + answer.kept;
+        if (answer.agreed.isNotEmpty) {
+          return _apply(
+            flow,
+            [
+              for (final song in answer.agreed)
+                _lyricsPreview(song.item, song.found!.text),
+            ],
+            skipped: kept,
+            missing: answer.missing,
+          );
+        }
+        await _says(
+          flow,
+          answer.missing == 0
+              ? l10n.findLyricsAllHave
+              : ReEnrichLyricsSummary().findMessage(
+                  l10n,
+                  missing: answer.missing,
+                  skipped: kept,
+                  failed: 0,
+                ),
+        );
+        _giveUp();
+      },
     );
-    if (!(await question.ask() ?? false) || !context.mounted) return _giveUp();
-    await _apply(flow, [
-      for (final item in wanted) _lyricsPreview(item),
-    ], skipped: skipped);
+    if (!agreed) _giveUp();
   }
 
   /// Says [message] as a page. True once the person went back from it.
@@ -708,11 +751,13 @@ class _ReEnrichRun {
   }
 
   /// Writes [toApply], reports the outcome with its undo, and refreshes the
-  /// Library. [skipped] songs were left out of a lyrics lookup beforehand.
+  /// Library. Of the songs lyrics were wanted for, [skipped] had some before
+  /// and [missing] had none online.
   Future<void> _apply(
     SheetFlow flow,
     List<BatchReEnrichPreview> toApply, {
     int skipped = 0,
+    int missing = 0,
   }) async {
     final total = toApply.length;
     final lyricsSummary = ReEnrichLyricsSummary();
@@ -724,7 +769,7 @@ class _ReEnrichRun {
       title: switch (task) {
         ReEnrichTask.reEnrich => l10n.trackReEnrichProgress,
         ReEnrichTask.editDetails => l10n.editDetailsProgress,
-        ReEnrichTask.findLyrics => l10n.findLyricsProgress,
+        ReEnrichTask.findLyrics => l10n.trackSaveLyricsProgress,
       },
       total: total,
       icon: switch (task) {
@@ -759,6 +804,7 @@ class _ReEnrichRun {
             '${l10n.trackReEnrichMetadataSaved} ($count/$total)',
           ReEnrichTask.findLyrics => lyricsSummary.findMessage(
             l10n,
+            missing: missing,
             skipped: skipped,
             failed: failed,
           ),
@@ -912,10 +958,11 @@ class _ReEnrichRun {
   }
 }
 
-/// A write that asks for nothing but [item]'s lyrics.
-BatchReEnrichPreview _lyricsPreview(LocalLibraryItem item) =>
+/// A write of nothing but [lyrics] into [item].
+BatchReEnrichPreview _lyricsPreview(LocalLibraryItem item, String lyrics) =>
     BatchReEnrichPreview(
       item: item,
+      lyrics: lyrics,
       updateFields: const [ReEnrichFields.lyrics],
       enrichedMetadata: const {},
       changes: buildReEnrichMetadataChanges(item, const {}, const [
@@ -952,6 +999,9 @@ class BatchReEnrichRunner {
   final Future<MetadataSaveResult> Function(MetadataSaveRequest request)
   saveMetadata;
 
+  /// Takes the lyrics of a song that plays, see [savePlayingLyrics].
+  final Future<bool> Function(String source, String lyrics) savePlaying;
+
   /// Whether a song has lyrics, asked before a lyrics lookup writes to it.
   final Future<bool> Function(String source, {required String local}) hasLyrics;
 
@@ -974,6 +1024,7 @@ class BatchReEnrichRunner {
     this.applyFfmpeg = applyFfmpegReEnrichResult,
     this.saveMotionArtwork,
     this.saveMetadata = MetadataPersistenceService.saveOnce,
+    this.savePlaying = savePlayingLyrics,
     this.hasLyrics = songHasLyrics,
     ReEnrichUndo? undo,
   }) : undo = undo ?? ReEnrichUndo.instance,
@@ -1187,6 +1238,24 @@ class BatchReEnrichRunner {
     if (preview.coverFile case final cover?) {
       return _writeWithCover(preview, settings, target, cover);
     }
+    if (preview.lyrics case final lyrics?) {
+      final mode = settings.lyricsMode.trim().toLowerCase();
+      if (mode != 'external' && await savePlaying(target.filePath, lyrics)) {
+        final result = <String, dynamic>{
+          'method': 'player',
+          'lyrics': lyrics,
+          'lyrics_status': isInstrumentalLyricsMarker(lyrics)
+              ? 'instrumental'
+              : 'updated',
+          'write_external_lrc': mode == 'both',
+        };
+        await writeReEnrichSafSidecarLrc(
+          safUri: target.filePath,
+          reEnrichResult: result,
+        );
+        return (written: true, result: result);
+      }
+    }
     final result = await reEnrich({
       ...buildBatchReEnrichRequest(
         item: preview.item,
@@ -1194,6 +1263,7 @@ class BatchReEnrichRunner {
         updateFields: preview.updateFields,
         resolvedMetadata: preview.enrichedMetadata,
         sourceTrackId: sourceTrackIds[preview.item.id],
+        chosenLyrics: preview.lyrics,
       ),
       // Reviewed provider metadata must never override the staged file path.
       'file_path': target.filePath,

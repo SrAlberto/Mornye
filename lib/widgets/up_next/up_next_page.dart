@@ -144,10 +144,13 @@ class UpNextHostState extends State<UpNextHost> with TickerProviderStateMixin {
             ValueListenableBuilder(
               valueListenable: stage.awake,
               builder: (context, awake, _) => awake && widget.enabled
-                  ? PageRecede(
-                      fill: Theme.of(context).colorScheme.surface,
-                      child: SleepTimerDim(
-                        child: UpNextPage(stage: stage, opened: opened),
+                  ? UpNextUnfolded(
+                      stage: stage,
+                      child: PageRecede(
+                        fill: Theme.of(context).colorScheme.surface,
+                        child: SleepTimerDim(
+                          child: UpNextPage(stage: stage, opened: opened),
+                        ),
                       ),
                     )
                   : const SizedBox.shrink(),
@@ -195,6 +198,7 @@ class _UpNextBackGesture with WidgetsBindingObserver {
         !host.stage.pulling &&
         ModalRoute.of(host.context)?.isCurrent == true;
     _preview = _claimed ? host.stage : null;
+    _preview?.previewBack(backEvent.progress);
     return _claimed;
   }
 
@@ -243,8 +247,17 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
   late final _moved = Listenable.merge([widget.stage, _scene, _scroll]);
   // The playing card is above the list. A decorative tick need not paint
   // the waiting songs again or move the controls that take touches.
-  late final _flowing = Listenable.merge([_moved, _phase, _scene.position]);
-  late final _behind = Listenable.merge([_moved, _timerPhase]);
+  late final _flowing = Listenable.merge([
+    _moved,
+    _phase,
+    _scene.position,
+    _scene.covers.front,
+  ]);
+  late final _behind = Listenable.merge([
+    _moved,
+    _timerPhase,
+    _scene.covers.back,
+  ]);
   Timer? _minute;
   Timer? _refused;
 
@@ -255,6 +268,7 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
 
   /// A finger that came down on the card folds it, however far the list is
   /// scrolled.
+  int? _listPointer;
   bool _onCard = false;
 
   /// Only the finger that chose the row can lift or swipe it. The song
@@ -357,6 +371,12 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
   // --- what fingers do
 
   void _releaseRow(PointerEvent event) {
+    if (event.pointer == _listPointer) {
+      _listPointer = null;
+      // Scrollable can report a zero-speed release for a cancelled drag.
+      // Restore the queue before it can commit the distance travelled.
+      if (event is PointerCancelEvent && mounted) widget.stage.cancelListPull();
+    }
     if (event.pointer != _rowPointer) return;
     _rowPointer = null;
     _pressed = null;
@@ -709,6 +729,8 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
   }
 
   void _noteFinger(PointerDownEvent event) {
+    if (_listPointer != null || widget.stage.pulling) return;
+    _listPointer = event.pointer;
     final y = _yOf(event.position);
     _onCard = y > _scene.cardY && y < _scene.cardY + _scene.cardHeight;
   }
@@ -749,6 +771,7 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
         },
         child: CustomScrollView(
           controller: _scroll,
+          dragStartBehavior: DragStartBehavior.down,
           physics: const AlwaysScrollableScrollPhysics(
             parent: ClampingScrollPhysics(),
           ),

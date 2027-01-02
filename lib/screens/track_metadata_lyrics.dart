@@ -20,7 +20,11 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
   bool _movesLyrics(BuildContext context) =>
       !MediaQuery.disableAnimationsOf(context) &&
       (!materialRefreshedLayout(context) ||
-          MaterialMotionScope.allows(context, MaterialMotionTier.mid));
+          MaterialMotionScope.allows(
+            context,
+            MaterialMotionTier.mid,
+            MotionArea.lyrics,
+          ));
 
   /// The lyrics come after the page: their box grows to them, so nothing
   /// below jumps.
@@ -73,6 +77,63 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
         hasDisplaySource: hasDisplaySource,
       );
     }
+    if (context.isMornye) {
+      final tokens = context.tokens;
+      return MornyeFactSection(
+        title: context.l10n.trackLyrics,
+        rows: [
+          Padding(
+            // A failure's Retry button is as tall as a row.
+            padding: EdgeInsets.symmetric(
+              vertical: _lyricsError == null ? tokens.gapMd : 0,
+            ),
+            child: _lyricsRoom(
+              context,
+              _lyricsFade(
+                context,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (hasDisplaySource || hasDisplayLyrics)
+                      Padding(
+                        padding: EdgeInsets.only(bottom: context.tokens.gapSm),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                hasDisplaySource
+                                    ? context.l10n.trackLyricsSource(
+                                        _lyricsSource!,
+                                      )
+                                    : '',
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ),
+                            if (hasDisplayLyrics)
+                              AppIconButton(
+                                icon: const Icon(
+                                  CupertinoIcons.doc_on_doc,
+                                  size: 18,
+                                ),
+                                onPressed: () =>
+                                    _copyToClipboard(context, _lyrics!),
+                                tooltip: context.l10n.trackCopyLyrics,
+                              ),
+                          ],
+                        ),
+                      ),
+                    _lyricsCardBody(context, colorScheme),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     return _metadataSectionSurface(
       context,
       colorScheme,
@@ -95,12 +156,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
                     _lyricsFade(
                       context,
                       AppIconButton(
-                        icon: Icon(
-                          context.isMornye
-                              ? CupertinoIcons.doc_on_doc
-                              : Icons.copy,
-                          size: 20,
-                        ),
+                        icon: const Icon(Icons.copy, size: 20),
                         onPressed: () => _copyToClipboard(context, _lyrics!),
                         tooltip: context.l10n.trackCopyLyrics,
                       ),
@@ -151,7 +207,11 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(
               children: [
-                Icon(Icons.error_outline, color: colorScheme.error, size: 20),
+                Icon(
+                  context.adaptiveIcon(Icons.error_outline),
+                  color: colorScheme.error,
+                  size: 20,
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -174,7 +234,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
-                  Icons.music_note,
+                  context.adaptiveIcon(Icons.music_note),
                   color: colorScheme.onSurfaceVariant,
                   size: 20,
                 ),
@@ -229,7 +289,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
                 child: Row(
                   children: [
                     Icon(
-                      Icons.lyrics_outlined,
+                      context.adaptiveIcon(Icons.lyrics_outlined),
                       color: colorScheme.onSurfaceVariant,
                       size: 20,
                     ),
@@ -486,6 +546,9 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     String sourcePath, [
     _ReadFullTags? readTags,
   ]) async {
+    if (safPlayerLyrics.pendingLyrics(sourcePath) case final waiting?) {
+      return {'lyrics': waiting, 'source': ''};
+    }
     Future<Map<String, dynamic>> fullTags() =>
         readTags?.call() ?? readPlaybackFileMetadataWithRetry(sourcePath);
     if (sourcePath.startsWith('network://')) {
@@ -591,6 +654,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
   /// "Load Lyrics" button uses that.
   Future<void> _fetchLyrics({bool checkEmbedded = false}) async {
     if (_lyricsLoading) return;
+    if (!checkEmbedded && _canEditMetadataFile) return _findLyrics();
     final sourcePath = cleanFilePath;
     // A swipe to another song while the lyrics load drops them.
     bool isCurrent() => mounted && sourcePath == cleanFilePath;
@@ -693,9 +757,44 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     }
   }
 
+  /// Shows what the providers have before anything is written: the lyrics are
+  /// saved in the song once the person agrees to them.
+  Future<void> _findLyrics() async {
+    if (_isEmbedding) return;
+    final sourcePath = cleanFilePath;
+    final path = rawFilePath;
+    final found = await showLyricsFinder(
+      context,
+      LyricsFinderSong(
+        title: trackName,
+        artist: artistName,
+        spotifyId: _spotifyId ?? '',
+        durationMs: (duration ?? 0) * 1000,
+        row: (id: _itemId, path: path),
+        open: ref.read(settingsProvider).playerMode == 'internal'
+            ? () => _openFile(context, path)
+            : null,
+      ),
+      replaces: _lyricsEmbedded && (_lyrics?.isNotEmpty ?? false),
+      syncSettings: true,
+    );
+    if (found == null || !mounted || sourcePath != cleanFilePath) return;
+    final instrumental = isInstrumentalLyricsMarker(found.text);
+    _setState(() {
+      _lyrics = instrumental ? null : cleanLyricsForDisplay(found.text);
+      _rawLyrics = instrumental ? null : found.text;
+      _isInstrumental = instrumental;
+      _lyricsSource = found.source;
+      _lyricsEmbedded = false;
+      _lyricsError = null;
+    });
+    await _embedLyrics(found.text);
+  }
+
   /// Looks online for the words. The ones the song has stay where nothing
   /// better is found.
   Future<void> _lookForLyrics() async {
+    if (_canEditMetadataFile) return _findLyrics();
     final (lyrics, raw, source, embedded) = (
       _lyrics,
       _rawLyrics,
@@ -719,10 +818,12 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     _showSnackBarMessage(message);
   }
 
-  Future<void> _embedLyrics() async {
-    if (_isEmbedding || _rawLyrics == null || !_fileExists) return;
+  /// Writes [text], or else the lyrics on show, into the song's file.
+  Future<void> _embedLyrics([String? text]) async {
+    final rawLyrics = text ?? _rawLyrics;
+    if (_isEmbedding || rawLyrics == null || !_fileExists) return;
     if (_isNetworkItem) {
-      await _embedNetworkLyrics();
+      await _embedNetworkLyrics(rawLyrics);
       return;
     }
 
@@ -743,10 +844,10 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     String? coverPath;
 
     try {
-      final rawLyrics = _rawLyrics!;
       var workingPath = sourcePath;
+      final waits = isSafFile && await savePlayingLyrics(sourcePath, rawLyrics);
 
-      if (isSafFile) {
+      if (isSafFile && !waits) {
         safTempPath = await PlatformBridge.copyContentUriToTemp(sourcePath);
         if (safTempPath == null || safTempPath.isEmpty) {
           throw Exception('Failed to access SAF file');
@@ -763,7 +864,9 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
       bool success = false;
       String? error;
 
-      if (isFlac) {
+      if (waits) {
+        success = true;
+      } else if (isFlac) {
         final result = await PlatformBridge.embedLyricsToFile(
           workingPath,
           rawLyrics,
@@ -832,7 +935,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
         error = l10nUnsupportedFormat;
       }
 
-      if (success && isSafFile) {
+      if (success && isSafFile && !waits) {
         success = await PlatformBridge.writeTempToSaf(workingPath, sourcePath);
         if (success) {
           await SourceMetadataEvents.instance.publish(sourcePath);
@@ -881,10 +984,10 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     }
   }
 
-  Future<void> _embedNetworkLyrics() async {
+  Future<void> _embedNetworkLyrics(String lyrics) async {
     if (!_canEditMetadataFile) return;
     final sourcePath = cleanFilePath;
-    final lyrics = _rawLyrics!;
+    final instrumental = isInstrumentalLyricsMarker(lyrics);
     final artistTagMode = artistTagModeForExistingTags(
       ref.read(settingsProvider).artistTagMode,
     );
@@ -914,8 +1017,8 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
       _setState(() {
         _editedMetadata = refreshed;
         _tagsChanged = false;
-        _rawLyrics = lyrics;
-        _lyrics = cleanLyricsForDisplay(lyrics);
+        _rawLyrics = instrumental ? null : lyrics;
+        _lyrics = instrumental ? null : cleanLyricsForDisplay(lyrics);
         _lyricsEmbedded = true;
         _embeddedLyricsChecked = true;
       });
@@ -1775,9 +1878,12 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
                   hasLyrics: resolvedHasLyrics,
                 );
         if (hasTags) {
-          await LibraryDatabase.instance.upsertBatchExcludingHistory([
-            edited.toJson(),
-          ], sourceId: item.sourceId);
+          final updated = await LibraryDatabase.instance.updateFileTags(
+            edited,
+            explicit: parseExplicitFlag(tags['explicit']),
+            hasLyrics: resolvedHasLyrics,
+          );
+          if (!updated) return;
         } else {
           await LibraryDatabase.instance.updateAudioMetadata(
             item.id,
@@ -1790,7 +1896,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
           _setState(() => _currentLocalLibraryItem = edited);
         }
         if (hasTags) {
-          await library.reloadFromStorage();
+          await library.refreshEditedTags();
         } else {
           library.notifyTrackMetadataChanged();
         }

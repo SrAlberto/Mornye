@@ -14,6 +14,7 @@ import android.media.Spatializer
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.RequiresApi
+import xyz.luan.audioplayers.player.MusicOutputRoute
 
 /**
  * Read-only route and stream facts for the player's audio information sheet.
@@ -26,7 +27,8 @@ internal object AudioRouteInfo {
     fun read(context: Context, path: String?): Map<String, Any?> {
         val manager = context.getSystemService(AudioManager::class.java)
         val features = context.packageManager
-        val device = activeDevice(manager)
+        val devices = MusicOutputRoute.active(manager)
+        val device = devices.firstOrNull()
         return mapOf(
             "platform" to "android",
             "sdk" to Build.VERSION.SDK_INT,
@@ -40,23 +42,9 @@ internal object AudioRouteInfo {
             "maxVolume" to manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
             "fixedVolume" to manager.isVolumeFixed,
             "device" to device?.let { describe(manager, it) },
-            "spatializer" to spatializer(manager),
+            "spatializer" to spatializer(manager, devices),
             "stream" to path?.let { runCatching { stream(context, it) }.getOrNull() },
         )
-    }
-
-    /** Older releases only enumerate connected devices. They cannot identify
-     * the active output when several are connected. */
-    private fun activeDevice(manager: AudioManager): AudioDeviceInfo? {
-        if (Build.VERSION.SDK_INT >= 33) {
-            manager.getAudioDevicesForAttributes(media).firstOrNull()?.let { routed ->
-                return manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                    .firstOrNull { it.type == routed.type && it.address == routed.address }
-                    ?: manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).singleOrNull { it.type == routed.type }
-            }
-        }
-        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        return outputs.singleOrNull()
     }
 
     private fun describe(manager: AudioManager, device: AudioDeviceInfo): Map<String, Any?> {
@@ -92,15 +80,19 @@ internal object AudioRouteInfo {
      * ordinary stereo music or only multichannel (5.1) audio. Null before
      * API 32, which has no spatializer.
      */
-    fun spatializer(manager: AudioManager): Map<String, Any?>? {
+    fun spatializer(
+        manager: AudioManager,
+        devices: List<AudioDeviceInfo> = MusicOutputRoute.active(manager),
+    ): Map<String, Any?>? {
         if (Build.VERSION.SDK_INT < 32) return null
         val spatializer = manager.spatializer
+        val allowed = MusicOutputRoute.keepStereo(devices) != true
         return mapOf(
-            "available" to spatializer.isAvailable,
+            "available" to (allowed && spatializer.isAvailable),
             "enabled" to spatializer.isEnabled,
-            "headTracking" to (Build.VERSION.SDK_INT >= 33 && spatializer.isHeadTrackerAvailable),
-            "stereo" to canSpatialize(spatializer, AudioFormat.CHANNEL_OUT_STEREO),
-            "multichannel" to canSpatialize(spatializer, AudioFormat.CHANNEL_OUT_5POINT1),
+            "headTracking" to (allowed && Build.VERSION.SDK_INT >= 33 && spatializer.isHeadTrackerAvailable),
+            "stereo" to (allowed && canSpatialize(spatializer, AudioFormat.CHANNEL_OUT_STEREO)),
+            "multichannel" to (allowed && canSpatialize(spatializer, AudioFormat.CHANNEL_OUT_5POINT1)),
         )
     }
 
@@ -118,40 +110,50 @@ internal object AudioRouteInfo {
         spatializer.canBeSpatialized(attributes, format)
     }.getOrDefault(false)
 
+    /** How many channels the song at [path] has; null when it cannot be read. */
+    fun channels(context: Context, path: String?): Int? =
+        path?.let { runCatching { audioFormat(context, it) }.getOrNull() }?.int(MediaFormat.KEY_CHANNEL_COUNT)
+
     /** What the platform extractor and decoder see for the playing file. */
     private fun stream(context: Context, path: String): Map<String, Any?>? {
+        val format = audioFormat(context, path) ?: return null
+        val decoder = runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
+        }.getOrNull()
+        val info = decoder?.let { name ->
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { it.name == name }
+        }
+        return mapOf(
+            "mime" to format.getString(MediaFormat.KEY_MIME),
+            "sampleRate" to format.int(MediaFormat.KEY_SAMPLE_RATE),
+            "channels" to format.int(MediaFormat.KEY_CHANNEL_COUNT),
+            "bitrate" to format.int(MediaFormat.KEY_BIT_RATE),
+            "pcmBits" to format.int(MediaFormat.KEY_PCM_ENCODING)?.let(::bits),
+            "durationUs" to if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else null,
+            "decoder" to decoder,
+            "hardwareDecoder" to if (Build.VERSION.SDK_INT >= 29) info?.isHardwareAccelerated else null,
+        )
+    }
+
+    /** The first audio track of a local file, or of a song in a chosen folder. */
+    private fun audioFormat(context: Context, path: String): MediaFormat? {
         if (!path.startsWith("/") && !path.startsWith("content://")) return null
         val extractor = MediaExtractor()
         try {
             if (path.startsWith("content://")) {
                 extractor.setDataSource(context, Uri.parse(path), null)
             } else {
-                extractor.setDataSource(path)
+                SongFile.open(path).use { extractor.setDataSource(it.fd) }
             }
-            val format = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+            return (0 until extractor.trackCount).map(extractor::getTrackFormat)
                 .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
-                ?: return null
-            fun int(key: String) = if (format.containsKey(key)) runCatching { format.getInteger(key) }.getOrNull() else null
-            val decoder = runCatching {
-                MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
-            }.getOrNull()
-            val info = decoder?.let { name ->
-                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { it.name == name }
-            }
-            return mapOf(
-                "mime" to format.getString(MediaFormat.KEY_MIME),
-                "sampleRate" to int(MediaFormat.KEY_SAMPLE_RATE),
-                "channels" to int(MediaFormat.KEY_CHANNEL_COUNT),
-                "bitrate" to int(MediaFormat.KEY_BIT_RATE),
-                "pcmBits" to int(MediaFormat.KEY_PCM_ENCODING)?.let(::bits),
-                "durationUs" to if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else null,
-                "decoder" to decoder,
-                "hardwareDecoder" to if (Build.VERSION.SDK_INT >= 29) info?.isHardwareAccelerated else null,
-            )
         } finally {
             extractor.release()
         }
     }
+
+    private fun MediaFormat.int(key: String): Int? =
+        if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null
 
     private fun bits(encoding: Int): Int? = when (encoding) {
         AudioFormat.ENCODING_PCM_8BIT -> 8
@@ -175,7 +177,7 @@ internal object AudioRouteInfo {
         AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC -> "hdmi"
         AudioDeviceInfo.TYPE_DOCK -> "dock"
         AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> "cast"
-        AudioDeviceInfo.TYPE_HEARING_AID -> "hearing_aid"
+        AudioDeviceInfo.TYPE_HEARING_AID, AudioDeviceInfo.TYPE_BLE_HEARING_AID -> "hearing_aid"
         else -> "other"
     }
 }

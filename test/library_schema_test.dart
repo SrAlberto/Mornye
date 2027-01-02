@@ -78,6 +78,47 @@ void main() {
     },
   );
 
+  test('v26 upgrade retries damaged tag text only on the next scan', () async {
+    await LibrarySchema.create(db, LibrarySchema.version);
+    for (final (id, field, value) in [
+      ('artist', 'artistName', 'B\uFFFDlow'),
+      ('remote', 'albumArtist', 'Andr\uFFFD'),
+      ('title', 'trackName', 'Caf\uFFFD'),
+      ('album', 'albumName', '\uFFFDtude'),
+      ('ok', 'artistName', 'Bülow'),
+    ]) {
+      await db.insert(
+        'library',
+        LibraryRowMapper.encode({
+          ..._track(id),
+          field: value,
+          'format': 'mp3',
+          'filePath': id == 'remote'
+              ? 'network://nas/song.mp3'
+              : 'C:\\Music\\$id.mp3',
+          'fileModTime': 1234,
+          'networkFileVersion': 'previous',
+        }),
+      );
+    }
+    await LibrarySchema.upgrade(db, 26, LibrarySchema.version);
+    final rows = await db.query('library');
+    expect(rows, hasLength(5));
+    for (final row in rows) {
+      final recheck = row['id'] != 'ok';
+      expect(row['file_mod_time'], 1234);
+      expect(row['network_file_version'], recheck ? isNull : 'previous');
+      expect(
+        libraryIncrementalSnapshotModTime(
+          storedModTime: 1234,
+          storedScanVersion: row['audio_metadata_scan_version'] as int,
+        ),
+        recheck ? -1 : 1234,
+      );
+      if (row['id'] == 'artist') expect(row['artist_name'], 'B\uFFFDlow');
+    }
+  });
+
   test('v23 upgrade rechecks possible MP4 rows on the next scan', () async {
     await LibrarySchema.create(db, LibrarySchema.version);
     final cases = [
@@ -391,7 +432,12 @@ void main() {
   test('row mapping round-trips metadata and preserves unknown scan flags', () {
     final track = _track('full');
     track['networkFileVersion'] = 'network-fingerprint';
-    expect(LibraryRowMapper.decode(LibraryRowMapper.encode(track)), track);
+    // A row that never went through a scan came in when it was made.
+    expect(LibraryRowMapper.decode(LibraryRowMapper.encode(track)), {
+      ...track,
+      'addedAt': DateTime.utc(2026).millisecondsSinceEpoch,
+    });
+    expect(LibraryRowMapper.encode({...track, 'addedAt': 5})['sort_added'], 5);
     final filename = LibraryRowMapper.encode({
       ...track,
       'sourceId': 'nas',

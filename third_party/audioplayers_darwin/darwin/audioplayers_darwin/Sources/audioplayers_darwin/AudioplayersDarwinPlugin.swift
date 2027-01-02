@@ -24,9 +24,10 @@ public class AudioplayersDarwinPlugin: NSObject, FlutterPlugin {
   var globalContext = AudioContext()
   var players = [String: WrappedMediaPlayer]()
   #if os(macOS)
-    private lazy var routePickers = AirPlayPickerFactory(messenger: binaryMessenger) {
-      [weak self] id in self?.players[id]?.routePlayer
-    }
+    private lazy var routePickers = AirPlayPickerFactory(
+      messenger: binaryMessenger,
+      presented: { [weak self] id in self?.players[id]?.keepsPlayer = true },
+      player: { [weak self] id in self?.players[id]?.routePlayer })
   #endif
 
   init(
@@ -125,6 +126,11 @@ public class AudioplayersDarwinPlugin: NSObject, FlutterPlugin {
     // global handlers (no playerId)
     if method == "init" {
       await disposePlayers()
+    } else if method == "songPartsSupported" {
+      // Making the unit takes a tenth of a second.
+      let builtIn = await Task.detached { IsolationEngine.isSupported }.value
+      result(["builtIn": builtIn, "model": SongParts.openModel != nil])
+      return
     } else if method == "setAudioContext" {
       #if os(iOS)
         do {
@@ -254,6 +260,26 @@ public class AudioplayersDarwinPlugin: NSObject, FlutterPlugin {
         result(FlutterError(code: "DarwinAudioError", message: "Pitch shift is unavailable for this source", details: detail))
         return
       }
+    } else if method == "setSongParts" {
+      let levels = ["vocals", "drums", "bass", "other"].compactMap { (args[$0] as? NSNumber)?.doubleValue }
+      guard levels.count == 4, levels.allSatisfy(\.isFinite), let armed = args["armed"] as? Bool else {
+        result(FlutterError(code: "DarwinAudioError", message: "Missing song part values", details: nil))
+        return
+      }
+      do {
+        try await player.setParts(
+          PartLevels(voice: levels[0], drums: levels[1], bass: levels[2], other: levels[3]), armed: armed,
+          model: args["model"] as? String)
+      }
+      catch {
+        let detail: String
+        if case AudioPlayerError.error(let message) = error { detail = message } else { detail = "\(error)" }
+        result(FlutterError(code: "DarwinAudioError", message: "The mixer is unavailable for this source", details: detail))
+        return
+      }
+    } else if method == "getSongParts" {
+      result(player.parts())
+      return
     } else if method == "setNextPlayer" {
       let nextId = args["nextPlayerId"] as? String
       player.next = nextId.flatMap { self.getPlayer(playerId: $0) }
@@ -432,6 +458,7 @@ public class AudioplayersDarwinPlugin: NSObject, FlutterPlugin {
     )
     players[playerId] = newPlayer
     #if os(macOS)
+      newPlayer.onPlayerReplaced = { [weak self] in self?.routePickers.refresh() }
       routePickers.refresh()
     #endif
   }

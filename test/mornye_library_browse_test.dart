@@ -12,6 +12,7 @@ import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/library_search_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/mornye_library_artists_screen.dart';
 import 'package:mornye/screens/mornye_library_screen.dart';
 import 'package:mornye/services/album_completeness.dart';
 import 'package:mornye/theme/mornye_theme.dart';
@@ -220,7 +221,7 @@ void main() {
           settingsProvider.overrideWith(_Settings.new),
           downloadHistoryProvider.overrideWith(_History.new),
           libraryBrowsePageLoaderProvider.overrideWithValue(
-            (_) async => LibraryBrowsePage([_album(0)]),
+            (_) async => LibraryBrowsePage([_album(0), _album(1)]),
           ),
         ],
         child: MaterialApp(
@@ -238,15 +239,28 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final row = find.widgetWithText(ListTile, 'Artist 0');
-    final arrow = find.descendant(of: row, matching: find.byType(RowChevron));
+    final rows = find.byKey(const ValueKey('artist-rows'));
+    final arrow = find.descendant(of: rows, matching: find.byType(RowChevron));
     final icon = tester.widget<Icon>(
-      find.descendant(of: arrow, matching: find.byType(Icon)),
+      find.descendant(of: arrow.first, matching: find.byType(Icon)),
     );
-    final colors = Theme.of(tester.element(row)).colorScheme;
-    expect(icon.color, colors.onSurfaceVariant);
-    final line = tester.widget<Divider>(find.byType(Divider).last);
-    expect(line.indent, tester.getTopLeft(find.text('Artist 0')).dx);
+    final colors = Theme.of(tester.element(arrow.first)).colorScheme;
+    // As faint as the Library root's own arrows.
+    expect(icon.color, colors.onSurfaceVariant.withValues(alpha: 0.6));
+    // A line parts the names of one letter, none ends it.
+    final lines = find.descendant(
+      of: rows,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is ColoredBox &&
+            widget.color == colors.onSurface.withValues(alpha: 0.16),
+      ),
+    );
+    expect(lines, findsOneWidget);
+    expect(
+      tester.getTopLeft(lines).dx,
+      tester.getTopLeft(find.text('Artist 0')).dx,
+    );
   });
 
   testWidgets('an empty overview says a first scan is running', (tester) async {
@@ -768,13 +782,50 @@ void main() {
       await tester.tap(find.text('Artists'));
       await tester.pumpAndSettle();
       expect(requests.last.artists, isTrue);
-      await tester.tap(find.text('Artist 0'));
-      await tester.pumpAndSettle();
-      expect(requests.last.artists, isFalse);
-      expect(requests.last.artist, 'Artist 0');
+      expect(find.byType(MornyeLibraryArtistsScreen), findsOneWidget);
+      expect(find.text('Artist 0'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('albums go on where a page fits a large window', (tester) async {
+    debugDesktopPlatformOverride = true;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    tester.view.physicalSize = const Size(2600, 1500);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final offsets = <int>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(_Settings.new),
+          downloadHistoryProvider.overrideWith(_History.new),
+          libraryBrowsePageLoaderProvider.overrideWithValue((page) async {
+            offsets.add(page.offset);
+            return LibraryBrowsePage([
+              for (var i = page.offset; i < page.offset + 40 && i < 70; i++)
+                _album(i),
+            ]);
+          }),
+        ],
+        child: MaterialApp(
+          theme: MornyeTheme.build(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: MornyeLibraryScreen(
+              page: MornyeLibraryPage.albums,
+              onOpenSection: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(offsets, [0, 40]);
+    await tester.pumpWidget(const SizedBox());
+    debugDesktopPlatformOverride = null;
+  });
 
   testWidgets('Library search is local and album pages load on scroll', (
     tester,

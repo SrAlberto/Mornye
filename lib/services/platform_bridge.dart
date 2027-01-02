@@ -519,6 +519,57 @@ class PlatformBridge {
   static Future<void> replyLocalPlayer(int id, Object? result) =>
       _invokeVoid('localPlayerReply', {'id': id, 'result': result});
 
+  /// Desktop only: takes [source] apart and serves it to libmpv. Answers the
+  /// `id` and the `url` of the song in parts.
+  static Future<Map<String, dynamic>> startSongParts({
+    required String source,
+    required String model,
+    required double duration,
+    required double position,
+    required bool ahead,
+    int? after,
+  }) async => _linkMap(
+    await _channel.invokeMethod('songPartsStart', {
+      'source': source,
+      'model': model,
+      'duration': duration,
+      'position': position,
+      'ahead': ahead,
+      'after': after,
+    }),
+  );
+
+  /// Tells the parts where the player is or goes to. Answers whether they
+  /// are `held` there, and the `lag` of new ones in seconds.
+  static Future<Map<String, dynamic>> reachSongParts(
+    int id,
+    double position, {
+    required bool ahead,
+  }) async => _linkMap(
+    await _channel.invokeMethod('songPartsReach', {
+      'id': id,
+      'position': position,
+      'ahead': ahead,
+    }),
+  );
+
+  static Future<Map<String, dynamic>> readSongParts(
+    int id,
+    double position,
+  ) async => _linkMap(
+    await _channel.invokeMethod('songPartsRead', {
+      'id': id,
+      'position': position,
+    }),
+  );
+
+  /// Serves the rest of the song whole.
+  static Future<void> playSongPartsWhole(int id) =>
+      _invokeVoid('songPartsPlayWhole', {'id': id});
+
+  static Future<void> stopSongParts(int id) =>
+      _invokeVoid('songPartsStop', {'id': id});
+
   /// WebSocket messages from phones: `deviceId` and `message`.
   static Stream<Map<String, dynamic>> linkMessageEvents() =>
       _events(_linkMessageEvents);
@@ -2149,8 +2200,9 @@ class PlatformBridge {
     } catch (_) {}
   }
 
-  static Future<void> startNativeDownloadWorker({
+  static Future<bool> startNativeDownloadWorker({
     required List<Map<String, dynamic>> requests,
+    required bool Function() shouldStart,
     Map<String, dynamic> settings = const {},
   }) async {
     final requestsJson = jsonEncode(requests);
@@ -2160,37 +2212,47 @@ class PlatformBridge {
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final requestPath = '${payloadDir.path}/requests_$stamp.json';
     final settingsPath = '${payloadDir.path}/settings_$stamp.json';
-    await File(requestPath).writeAsString(requestsJson, flush: true);
-    await File(settingsPath).writeAsString(settingsJson, flush: true);
+    var submitted = false;
     try {
+      await File(requestPath).writeAsString(requestsJson, flush: true);
+      await File(settingsPath).writeAsString(settingsJson, flush: true);
+      // A pause or cancellation can arrive during either file write.
+      if (!shouldStart()) return false;
       await _channel.invokeMethod('startNativeDownloadWorker', {
         'requests_path': requestPath,
         'settings_path': settingsPath,
       });
-    } catch (_) {
-      unawaited(_deleteFileIfExists(requestPath));
-      unawaited(_deleteFileIfExists(settingsPath));
-      rethrow;
+      submitted = true;
+      return true;
+    } finally {
+      if (!submitted) {
+        await _deleteFileIfExists(requestPath);
+        await _deleteFileIfExists(settingsPath);
+      }
     }
   }
 
-  static Future<void> appendNativeDownloadWorkerRequests({
+  static Future<bool> appendNativeDownloadWorkerRequests({
     required String runId,
     required List<Map<String, dynamic>> requests,
+    required bool Function() shouldAppend,
   }) async {
-    if (requests.isEmpty) return;
+    if (requests.isEmpty) return false;
     final payloadDir = await _nativeWorkerPayloadDir();
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final requestPath = '${payloadDir.path}/append_$stamp.json';
-    await File(requestPath).writeAsString(jsonEncode(requests), flush: true);
+    var submitted = false;
     try {
+      await File(requestPath).writeAsString(jsonEncode(requests), flush: true);
+      if (!shouldAppend()) return false;
       await _channel.invokeMethod('appendNativeDownloadWorkerRequests', {
         'run_id': runId,
         'requests_path': requestPath,
       });
-    } catch (_) {
-      unawaited(_deleteFileIfExists(requestPath));
-      rethrow;
+      submitted = true;
+      return true;
+    } finally {
+      if (!submitted) await _deleteFileIfExists(requestPath);
     }
   }
 

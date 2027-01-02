@@ -8,24 +8,28 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/lyrics_translation_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/song_lyrics_offset_provider.dart';
+import 'package:mornye/providers/word_timing_provider.dart';
+import 'package:mornye/services/word_timing/word_times.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/android_tv.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/lyrics_parser.dart';
 import 'package:mornye/utils/playback_seek_preview.dart';
 import 'package:mornye/utils/text_direction.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
-import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/desktop/desktop_push_button.dart'
     show DesktopPushButtonScope;
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/lyrics_editor_sheet.dart';
+import 'package:mornye/widgets/lyrics_finder/lyrics_finder.dart';
 import 'package:mornye/widgets/lyrics_options_activity.dart';
 import 'package:mornye/widgets/player_lyrics.dart';
 import 'package:mornye/widgets/lyrics_text_scale.dart';
 import 'package:mornye/widgets/settings_group.dart' show materialWideLayout;
 import 'package:mornye/widgets/transition_tap_guard.dart';
+import 'package:mornye/widgets/word_timing/word_timing_light.dart';
 
 /// Below this height the synced lines next to the centred one reach the
 /// options button, so they end above it.
@@ -52,6 +56,8 @@ class PlayerLyricsSection extends ConsumerWidget {
   final ColorScheme colorScheme;
   final bool isActive;
   final bool animateWords;
+
+  /// Its corner button, which stays while songs and their lyrics change.
   final Widget? options;
 
   /// Long-pressing lyrics opens sharing, preselecting a timed line.
@@ -78,30 +84,54 @@ class PlayerLyricsSection extends ConsumerWidget {
           settings.lyricsAiWordSync,
           settings.lyricsRomanize,
           settings.lyricsRomanizedMainLine,
+          settings.lyricsTimeWords,
         ),
       ),
     );
     ref.watch(lyricsTranslationProvider.select((state) => state.results));
+    final fresh = ref.watch(wordTimingProvider.select((state) => state.fresh));
     final translation = ref.read(lyricsTranslationProvider.notifier);
     return ListenableBuilder(
       listenable: metadata,
-      builder: (context, _) => LyricsOptionsActivity(
-        child: _LyricsStateFade(
+      child: options,
+      builder: (context, options) {
+        ref.read(wordTimingProvider.notifier).seen(metadata);
+        final lyrics = _LyricsStateFade(
           // A new song gets its own wait even if the old loading state
           // is still fading out when the next read starts.
           state: (
             metadata.item?.id,
-            metadata.loading || metadata.searchingOnline
-                ? null
-                : metadata.lyrics.isEmpty,
+            metadata.loading ? null : metadata.lyrics.isEmpty,
           ),
           child: _buildLyricsSection(
             context,
             visibility,
             translation.shown(metadata.lyrics),
           ),
-        ),
-      ),
+        );
+        return LyricsOptionsActivity(
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              lyrics,
+              Positioned.fill(
+                child: WordTimingLight(
+                  song: metadata.lyrics,
+                  timed:
+                      fresh != null && fresh == wordTimesKey(metadata.lyrics),
+                  colors: colorScheme,
+                ),
+              ),
+              if (options != null)
+                PositionedDirectional(
+                  end: context.isMornye ? mornyeLyricsContentInset : 24,
+                  bottom: 8,
+                  child: options,
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -112,7 +142,7 @@ class PlayerLyricsSection extends ConsumerWidget {
   ) {
     // Center in the part the player's controls leave visible. Only these
     // states depend on it, so a lyric list does not rebuild as they fade.
-    if (metadata.loading || metadata.searchingOnline) {
+    if (metadata.loading) {
       return Builder(
         builder: (context) => Padding(
           padding: LyricsRoomAbove.clearOf(context),
@@ -157,21 +187,7 @@ class PlayerLyricsSection extends ConsumerWidget {
 
   String _noLyricsText(BuildContext context) => metadata.instrumental
       ? context.l10n.trackInstrumental
-      : metadata.onlineSearchFailed
-      ? context.l10n.nowPlayingLyricsSearchFailed
-      : metadata.onlineSearchMissed
-      ? context.l10n.nowPlayingNoLyricsOnline
       : context.l10n.nowPlayingNoLyrics;
-
-  Future<void> _searchOnline(BuildContext context) async {
-    await metadata.searchOnline();
-    if (context.mounted && metadata.onlineLyricsSaveFailed) {
-      showAppSnackBar(
-        context,
-        content: Text(context.l10n.snackbarFailedToEmbedLyrics),
-      );
-    }
-  }
 
   // A computer says it in one gray line with small capsules under it.
   Widget _desktopNoLyrics(BuildContext context) {
@@ -206,7 +222,7 @@ class PlayerLyricsSection extends ConsumerWidget {
                     if (search)
                       ExpressiveButton(
                         tonal: true,
-                        onPressed: () => _searchOnline(context),
+                        onPressed: () => choosePlayerLyrics(context, metadata),
                         child: Text(context.l10n.nowPlayingSearchLyricsOnline),
                       ),
                     if (write)
@@ -269,7 +285,7 @@ class PlayerLyricsSection extends ConsumerWidget {
           const SizedBox(height: 16),
           ExpressiveButton(
             tonal: true,
-            onPressed: () => _searchOnline(context),
+            onPressed: () => choosePlayerLyrics(context, metadata),
             icon: const Icon(Icons.manage_search),
             child: Text(context.l10n.nowPlayingSearchLyricsOnline),
           ),
@@ -312,33 +328,22 @@ class PlayerLyricsSection extends ConsumerWidget {
         songKey: songLyricsOffsetKeyOf(metadata.item),
       );
       return LayoutBuilder(
-        builder: (context, constraints) => Stack(
-          fit: StackFit.expand,
-          children: [
-            // A short section on a tablet or a computer, as in a small window
-            // or at a large interface size, ends the lines above the button.
-            Padding(
-              padding: EdgeInsets.only(
-                bottom:
-                    options != null &&
-                        constraints.maxHeight - above < _dockOptionsBelow &&
-                        materialWideLayout(context)
-                    ? kMinInteractiveDimension + 16
-                    : 0,
-              ),
-              child: view,
-            ),
-            if (options != null)
-              PositionedDirectional(
-                end: context.isMornye ? mornyeLyricsContentInset : 24,
-                bottom: 8,
-                child: options!,
-              ),
-          ],
+        // A short section on a tablet or a computer, as in a small window
+        // or at a large interface size, ends the lines above the button.
+        builder: (context, constraints) => Padding(
+          padding: EdgeInsets.only(
+            bottom:
+                options != null &&
+                    constraints.maxHeight - above < _dockOptionsBelow &&
+                    materialWideLayout(context)
+                ? kMinInteractiveDimension + 16
+                : 0,
+          ),
+          child: view,
         ),
       );
     }
-    final plain = CustomScrollView(
+    return CustomScrollView(
       // Leaves room for the options button over the end of the text.
       slivers: [
         SliverPadding(
@@ -363,18 +368,6 @@ class PlayerLyricsSection extends ConsumerWidget {
         ),
       ],
     );
-    if (options == null) return plain;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        plain,
-        PositionedDirectional(
-          end: context.isMornye ? mornyeLyricsContentInset : 24,
-          bottom: 8,
-          child: options!,
-        ),
-      ],
-    );
   }
 
   /// Lyrics without timing, with each line's pronunciation and translation
@@ -385,6 +378,8 @@ class PlayerLyricsSection extends ConsumerWidget {
     ParsedLyrics lyrics,
   ) {
     final style = Theme.of(context).textTheme.titleMedium?.copyWith(
+      // A television is read from across the room.
+      fontSize: isAndroidTv ? 22 : null,
       height: 1.6,
       color: colorScheme.onSurface,
     );

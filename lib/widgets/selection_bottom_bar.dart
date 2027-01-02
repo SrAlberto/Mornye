@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,8 +14,11 @@ import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/desktop/desktop_page_controls.dart'
     show DesktopGlyphButton, DesktopTextAction;
 import 'package:mornye/widgets/desktop/desktop_selection_line.dart';
+import 'package:mornye/widgets/desktop/mornye_selection_line.dart';
 import 'package:mornye/widgets/desktop/detail_header.dart'
     show desktopDetailBottomInset;
+import 'package:mornye/widgets/mornye_pick_motion.dart';
+import 'package:mornye/widgets/mornye_selection_bar.dart';
 import 'package:mornye/widgets/mornye_chrome.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_snack_bar.dart' show messageLift;
@@ -25,6 +29,7 @@ import 'package:mornye/widgets/expressive_icon_button.dart';
 import 'package:mornye/widgets/expressive_navigation_bar.dart'
     show FloatingChrome, FloatingChromeFrame, FloatingChromeSurface;
 import 'package:mornye/widgets/motion/rolling_count_text.dart';
+import 'package:mornye/widgets/repainting_slide_transition.dart';
 import 'package:mornye/widgets/selection_action_button.dart';
 import 'package:mornye/widgets/selection_quick_actions.dart'
     show splitSelectionActions;
@@ -49,6 +54,9 @@ class SelectionOverlayHost extends StatefulWidget {
   /// The shell's bottom bar, which messages float above and a selection bar
   /// covers.
   final GlobalKey? bottomBarKey;
+
+  /// Whether a host above [context] holds its selection bars.
+  static bool holds(BuildContext context) => _maybeOf(context) != null;
 
   static _SelectionOverlayHostState? _maybeOf(BuildContext context) =>
       context.findAncestorStateOfType<_SelectionOverlayHostState>();
@@ -94,10 +102,51 @@ class SelectionOverlayHost extends StatefulWidget {
   State<SelectionOverlayHost> createState() => _SelectionOverlayHostState();
 }
 
-class _SelectionOverlayHostState extends State<SelectionOverlayHost> {
+class _SelectionOverlayHostState extends State<SelectionOverlayHost>
+    with TickerProviderStateMixin {
   SelectionOverlayController? _owner;
   WidgetBuilder? _builder;
   final _barKey = GlobalKey();
+
+  /// Turns Mornye's toolbar and tab bar into the selection's controls.
+  late final _pick = MornyePickMotion(this)..bars.addListener(_barsChanged);
+  bool _coversTop = false;
+
+  /// A tab bar counts itself in while the shell is first built; only a bar in
+  /// view or on its way out has to move.
+  void _barsChanged() {
+    if (_builder != null || _leavingBar != null) _update(() {});
+  }
+
+  /// Read ahead: a page may take its bar away while the tree comes down.
+  bool _mornyeTouch = false;
+
+  bool get _picksInChrome => _mornyeTouch && _pick.bars.value > 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _mornyeTouch = mornyePicksInChrome(context);
+    // A switch to reduced motion or a hidden route can interrupt the swap.
+    if (_builder != null || _leavingBar != null) _syncPick();
+  }
+
+  void _syncPick() {
+    if (!mounted) return;
+    _pick.go(
+      picking: _builder != null && _picksInChrome,
+      still:
+          MediaQuery.disableAnimationsOf(context) ||
+          !TickerMode.valuesOf(context).enabled,
+      onSettled: _left,
+    );
+  }
+
+  @override
+  void dispose() {
+    _pick.dispose();
+    super.dispose();
+  }
 
   /// A Material phone bar playing its exit, and the bar it last built, which
   /// is not built again: its page may no longer hold a selection.
@@ -140,10 +189,15 @@ class _SelectionOverlayHostState extends State<SelectionOverlayHost> {
   bool owns(SelectionOverlayController owner) =>
       _owner == owner && _builder != null;
 
-  void show(SelectionOverlayController owner, WidgetBuilder builder) {
+  void show(
+    SelectionOverlayController owner,
+    WidgetBuilder builder, {
+    bool coversTop = false,
+  }) {
     _update(() {
       _owner = owner;
       _builder = builder;
+      _coversTop = coversTop;
       _leavingOwner = null;
       _leavingBar = null;
     });
@@ -156,7 +210,9 @@ class _SelectionOverlayHostState extends State<SelectionOverlayHost> {
       if (_leavingOwner == owner && !animate) _left();
       return;
     }
-    final leave = animate && _exits && _inView && _lastBar != null;
+    // Mornye's bar turns back into the tabs, which outlive the page.
+    final leave =
+        _lastBar != null && (_picksInChrome || animate && _exits && _inView);
     _update(() {
       _leavingOwner = leave ? owner : null;
       _leavingBar = leave ? _lastBar : null;
@@ -165,10 +221,13 @@ class _SelectionOverlayHostState extends State<SelectionOverlayHost> {
     });
   }
 
-  void _left() => _update(() {
-    _leavingOwner = null;
-    _leavingBar = null;
-  });
+  void _left() {
+    if (_leavingOwner == null && _leavingBar == null) return;
+    _update(() {
+      _leavingOwner = null;
+      _leavingBar = null;
+    });
+  }
 
   /// A screen can remove its bar from dispose while Flutter has locked the
   /// tree. Clear ownership immediately, then rebuild after that frame so the
@@ -178,11 +237,14 @@ class _SelectionOverlayHostState extends State<SelectionOverlayHost> {
     if (SchedulerBinding.instance.schedulerPhase !=
         SchedulerPhase.persistentCallbacks) {
       setState(change);
+      _syncPick();
       return;
     }
     change();
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      setState(() {});
+      _syncPick();
     });
   }
 
@@ -206,7 +268,8 @@ class _SelectionOverlayHostState extends State<SelectionOverlayHost> {
     _exits = keepCovered && !MediaQuery.disableAnimationsOf(context);
     // Under a whole page its exit could not play.
     _inView = routeIsCurrent && TickerMode.valuesOf(context).enabled;
-    if (!_inView) {
+    final inChrome = _picksInChrome;
+    if (!_inView && !inChrome) {
       // A bar covered while it leaves has left; it does not come back.
       _leavingOwner = null;
       _leavingBar = null;
@@ -215,14 +278,43 @@ class _SelectionOverlayHostState extends State<SelectionOverlayHost> {
     final barOwner = shown ? owner : _leavingOwner;
     final bar = shown
         ? _lastBar = _BarMaterial(child: Builder(builder: builder))
-        : routeIsCurrent
+        : routeIsCurrent || inChrome
         ? _leavingBar
+        : null;
+    final chromeBar = inChrome && barOwner != null && bar != null
+        ? KeyedSubtree(key: ObjectKey(barOwner), child: bar)
         : null;
     return Stack(
       fit: StackFit.expand,
       children: [
-        _ChromeCover(covered: shown && routeIsCurrent, child: widget.child),
-        if ((routeIsCurrent || keepCovered) && barOwner != null && bar != null)
+        _ChromeCover(
+          covered: shown && routeIsCurrent && !inChrome,
+          child: MornyePickState(
+            motion: _pick,
+            picking: shown && inChrome,
+            child: MornyePickBarContent(
+              bar: chromeBar,
+              coversTop: _coversTop,
+              child: widget.child,
+            ),
+          ),
+        ),
+        if (chromeBar != null && !_pick.framesTitle)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: MornyePickTitleBar(
+              motion: _pick,
+              picking: shown,
+              covers: _coversTop,
+              child: chromeBar,
+            ),
+          ),
+        if (!inChrome &&
+            (routeIsCurrent || keepCovered) &&
+            barOwner != null &&
+            bar != null)
           Positioned(
             left: 0,
             right: 0,
@@ -363,7 +455,13 @@ class SelectionOverlayController {
 
   /// Shows the bar, or rebuilds it in place when already visible so the
   /// entrance animation does not replay on every selection change.
-  void show(BuildContext context, WidgetBuilder builder) {
+  /// [coversTop] is for a page that keeps something in the toolbar's place,
+  /// which Mornye's Select All and Done then cover.
+  void show(
+    BuildContext context,
+    WidgetBuilder builder, {
+    bool coversTop = false,
+  }) {
     if (!TickerMode.valuesOf(context).enabled) {
       hide();
       return;
@@ -378,7 +476,7 @@ class SelectionOverlayController {
         _host!.hide(this);
       }
       _host = host;
-      host.show(this, builder);
+      host.show(this, builder, coversTop: coversTop);
       return;
     }
 
@@ -590,6 +688,8 @@ class SelectionBottomBar extends StatelessWidget {
     this.allSelectedLabel,
     this.tapToSelectLabel,
     this.covers = const [],
+    this.summary,
+    this.quietForOne = false,
   });
 
   final int selectedCount;
@@ -608,8 +708,40 @@ class SelectionBottomBar extends StatelessWidget {
   /// Covers of the selected songs, for the header of More's menu.
   final List<String> covers;
 
+  /// What is selected in words, such as "4 songs, 13 minutes", for a Mornye
+  /// computer.
+  final String? summary;
+
+  /// Whether a Mornye computer waits for a second item: the row's own menu
+  /// has everything for one.
+  final bool quietForOne;
+
   @override
   Widget build(BuildContext context) {
+    if (context.isMornye) {
+      final entries = _phoneBarEntries(context, children);
+      if (entries != null && entries.isNotEmpty) {
+        if (!isDesktopPlatform) {
+          return MornyeSelectionBar(
+            selectedCount: selectedCount,
+            allSelected: allSelected,
+            onClose: onClose,
+            onToggleSelectAll: onToggleSelectAll,
+            entries: entries,
+            emptyLabel: tapToSelectLabel,
+          );
+        }
+        if (quietForOne && selectedCount < 2) return const SizedBox.shrink();
+        return MornyeSelectionLine(
+          selectedCount: selectedCount,
+          allSelected: allSelected,
+          onClose: onClose,
+          onToggleSelectAll: onToggleSelectAll,
+          entries: entries,
+          summary: summary,
+        );
+      }
+    }
     if (materialRefreshedLayout(context)) {
       final entries = _phoneBarEntries(context, children);
       if (entries != null && entries.isNotEmpty && isDesktopPlatform) {
@@ -1369,6 +1501,7 @@ class _SelectionPanelDragState extends State<_SelectionPanelDrag>
   final _actionsKey = GlobalKey();
   bool _expanded = true;
   bool? _dragFromExpanded;
+  bool _cancelled = false;
   double _pull = 0;
   double _actionHeight = 1;
   bool _closing = false;
@@ -1424,6 +1557,10 @@ class _SelectionPanelDragState extends State<_SelectionPanelDrag>
   }
 
   bool _settle(double velocity) {
+    if (_cancelled && _dragFromExpanded != null) {
+      _cancelDrag();
+      return true;
+    }
     _sheetDrag.release();
     if (_closing) return true;
     final fromExpanded = _dragFromExpanded;
@@ -1552,17 +1689,22 @@ class _SelectionPanelDragState extends State<_SelectionPanelDrag>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _offset,
-    builder: (_, child) => SheetDragScope(
+  // Both the handle and the scrolling actions can end an accepted drag
+  // on a system cancel. Use the pointer that actually ends the drag.
+  Widget _follow(Widget child) => Listener(
+    onPointerDown: (_) => _cancelled = false,
+    onPointerUp: (_) => _cancelled = false,
+    onPointerPanZoomEnd: (_) => _cancelled = false,
+    onPointerCancel: (_) => _cancelled = true,
+    child: SheetDragScope(
       drag: _sheetDrag,
-      child: Transform.translate(
-        offset: Offset(0, _offset.value),
-        child: child,
-      ),
+      child: RepaintingTranslation(distance: _offset, child: child),
     ),
-    child: widget.surfaceBuilder(
+  );
+
+  @override
+  Widget build(BuildContext context) => _follow(
+    widget.surfaceBuilder(
       ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.72,
@@ -1588,6 +1730,7 @@ class _SelectionPanelDragState extends State<_SelectionPanelDrag>
               children: [
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
+                  dragStartBehavior: DragStartBehavior.down,
                   onVerticalDragUpdate: (details) => _drag(details.delta.dy),
                   onVerticalDragEnd: (details) =>
                       _settle(details.primaryVelocity ?? 0),

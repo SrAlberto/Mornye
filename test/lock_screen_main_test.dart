@@ -45,11 +45,15 @@ void main() {
   testWidgets('asks for its picture, then follows what it is told', (
     tester,
   ) async {
+    tester.binding.resetFirstFrameSent();
     await pump(tester);
     expect(asked.single.method, 'ready');
-    // Black, and no page of an empty player.
+    expect(tester.binding.sendFramesToEngine, isFalse);
     expect(find.byType(LockPlayerView), findsNothing);
 
+    // A wake can arrive before the app sends its first snapshot.
+    await tell(tester, 'show', {'awake': true});
+    expect(tester.binding.sendFramesToEngine, isFalse);
     await tell(tester, 'show', {
       'look': {
         ...const LockPlayerLook(
@@ -58,14 +62,17 @@ void main() {
         ).toJson(),
         'locale': 'de',
         'theme': 'light',
+        'mornye': true,
         'calm': true,
       },
       'state': _song('Paper Moons').toMap(),
       'awake': true,
     });
+    expect(tester.binding.sendFramesToEngine, isTrue);
     final page = tester.widget<LockPlayerView>(find.byType(LockPlayerView));
     expect(page.style, LockPlayerStyle.cover);
     expect(page.light, isTrue);
+    expect(page.mornye, isTrue);
     expect(page.awake, isTrue);
     expect(page.calm, isTrue);
     // The app's language, not the phone's.
@@ -82,6 +89,17 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('an unlock before the first picture releases the wait', (
+    tester,
+  ) async {
+    tester.binding.resetFirstFrameSent();
+    await pump(tester);
+    await tell(tester, 'show', {'state': _song('Paper Moons').toMap()});
+    expect(tester.binding.sendFramesToEngine, isFalse);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.binding.sendFramesToEngine, isTrue);
+  });
+
   testWidgets('its buttons reach the player, and Back steps aside', (
     tester,
   ) async {
@@ -92,7 +110,7 @@ void main() {
       'awake': true,
     });
     asked.clear();
-    await tester.tap(find.bySemanticsLabel('Next track'));
+    await tester.tapAt(tester.getCenter(find.bySemanticsLabel('Next track')));
     await tester.pump(const Duration(seconds: 1));
     expect(asked.single.method, 'command');
     // No next song is known, so the player decides.

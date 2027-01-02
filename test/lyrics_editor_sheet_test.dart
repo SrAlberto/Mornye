@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart'
+    show FlutterMemoryAllocations, ObjectCreated, ObjectEvent;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:material_ui/material_ui.dart';
@@ -14,6 +16,7 @@ import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/lyrics_parser.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/desktop/desktop_push_button.dart';
 import 'package:mornye/widgets/lyrics_editor_sheet.dart';
 import 'package:mornye/widgets/mornye_player_slider.dart';
@@ -207,6 +210,10 @@ void main() {
       );
       const notPlaying = 'This song is no longer playing';
       expect(find.textContaining(notPlaying), findsNothing);
+      final oldPlay = tester
+          .widgetList<AppIconButton>(find.byType(AppIconButton))
+          .singleWhere((button) => button.tooltip == 'Play')
+          .onPressed!;
       await metadata.load(
         _item.copyWith(
           id: 'next',
@@ -214,6 +221,9 @@ void main() {
           extras: const {'source': '/music/next.flac'},
         ),
       );
+      // A pointer release can arrive before the old icon has been replaced.
+      oldPlay();
+      expect(player.playPauseCalls, 0);
       playback.add(PlaybackState(updatePosition: const Duration(seconds: 90)));
       await tester.pumpAndSettle();
       // The greyed sync tools say why.
@@ -265,6 +275,171 @@ void main() {
     expect(metadata.item, isNull);
     expect(metadata.lyrics.isEmpty, isTrue);
   });
+
+  testWidgets(
+    'a long song creates controls on demand and keeps distant edits',
+    (tester) async {
+      var controllers = 0;
+      void allocated(ObjectEvent event) {
+        if (event is ObjectCreated && event.object is TextEditingController) {
+          controllers++;
+        }
+      }
+
+      FlutterMemoryAllocations.instance.addListener(allocated);
+      addTearDown(
+        () => FlutterMemoryAllocations.instance.removeListener(allocated),
+      );
+      final lines = List.generate(240, (i) => 'Line $i');
+      await open(tester, lines.join('\n'));
+      final fields = find.byType(TextField);
+      final opened = controllers;
+      expect(opened, isPositive);
+      expect(opened, lessThan(40));
+      await tester.enterText(fields.first, 'Beginning');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      expect(controllers, opened);
+
+      final scroll = Scrollable.of(tester.element(fields.first)).position;
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('Beginning'), findsNothing);
+      expect(
+        tester.widget<TextField>(fields.last).controller!.text,
+        'Line 239',
+      );
+      await tester.enterText(fields.last, 'Ending');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(fields.first).controller!.text,
+        'Beginning',
+      );
+      expect(controllers, lessThan(100));
+      await tester.tap(find.byKey(const ValueKey('lyrics-editor-save')));
+      await tester.pumpAndSettle();
+      lines.first = 'Beginning';
+      lines.last = 'Ending';
+      expect(saved.single, lines.join('\n'));
+    },
+  );
+
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'jumping over wrapped lines preserves their height (desktop: $desktop)',
+      (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = desktop
+            ? 1.0
+            : 1.5;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final lyrics = List.generate(
+          120,
+          (i) => switch (i % 8) {
+            2 => 'مقطع $i',
+            5 => 'Long $i ${'word ' * 18}',
+            6 => 'Text $i 🟦',
+            _ => 'Line $i',
+          },
+        ).join('\n');
+        Future<ScrollPosition> start() async {
+          await open(tester, lyrics, desktop: desktop, mornye: desktop);
+          return Scrollable.of(
+            tester.element(find.byType(TextField).first),
+          ).position;
+        }
+
+        final target = find.text('Line 56');
+        final slow = await start();
+        for (var i = 0; i < 80 && target.evaluate().isEmpty; i++) {
+          slow.jumpTo(slow.pixels + slow.viewportDimension * .6);
+          await tester.pump();
+        }
+        expect(target, findsOneWidget);
+        final row = tester.getRect(target);
+        final offset = slow.pixels;
+        await tester.pumpWidget(const SizedBox());
+        final direct = await start();
+        direct.jumpTo(offset);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(target), row);
+      },
+    );
+  }
+
+  testWidgets('play and pause leave an active edit in place', (tester) async {
+    await open(tester, '[00:01.00]One\n[00:02.00]Two');
+    final first = find.byType(TextField).first;
+    await tester.enterText(first, 'Revised');
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(first);
+    expect(field.focusNode!.hasFocus, isTrue);
+    for (final playing in [true, false]) {
+      playback.add(PlaybackState(playing: playing));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(findByTooltip(playing ? 'Pause' : 'Play'), findsOneWidget);
+      expect(tester.widget<TextField>(first), same(field));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(field.controller!.text, 'Revised');
+    }
+  });
+
+  testWidgets('only the handle follows position ticks within a second', (
+    tester,
+  ) async {
+    await open(tester, '[00:01.00]One\n[00:02.00]Two');
+    Future<void> move(int ms) async {
+      playback.add(PlaybackState(updatePosition: Duration(milliseconds: ms)));
+      await tester.pumpAndSettle();
+    }
+
+    await move(1200);
+    final elapsed = tester.widget<Text>(find.text('0:01'));
+    final total = tester.widget<Text>(find.text('3:00'));
+    await move(1800);
+    expect(
+      tester
+          .widget<PlaybackSeekSlider>(find.byType(PlaybackSeekSlider))
+          .position,
+      const Duration(milliseconds: 1800),
+    );
+    expect(tester.widget<Text>(find.text('0:01')), same(elapsed));
+    expect(tester.widget<Text>(find.text('3:00')), same(total));
+    await move(2050);
+    expect(find.text('0:02'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('3:00')), same(total));
+  });
+
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'passing a timestamp only updates its time (desktop: $desktop)',
+      (tester) async {
+        await open(
+          tester,
+          '[00:01.00]One\n[00:02.00]Two\n[00:03.00]Three',
+          desktop: desktop,
+          mornye: desktop,
+        );
+        playback.add(PlaybackState(updatePosition: const Duration(seconds: 1)));
+        await tester.pumpAndSettle();
+        final fields = find.byType(TextField);
+        final before = tester.widgetList<TextField>(fields).toList();
+        final first = tester.widget<Text>(find.text('00:01.00'));
+        final second = tester.widget<Text>(find.text('00:02.00'));
+        final third = tester.widget<Text>(find.text('00:03.00'));
+        playback.add(PlaybackState(updatePosition: const Duration(seconds: 2)));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Text>(find.text('00:01.00')), isNot(same(first)));
+        expect(tester.widget<Text>(find.text('00:02.00')), isNot(same(second)));
+        expect(tester.widget<Text>(find.text('00:03.00')), same(third));
+        expect(before, hasLength(3));
+        expect(tester.widgetList<TextField>(fields), orderedEquals(before));
+      },
+    );
+  }
 
   testWidgets('playback within one line leaves its text fields alone', (
     tester,
@@ -341,6 +516,58 @@ void main() {
     expect(metadata.rawLyrics, saved.single);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('undoing just one of two edits keeps only the other change', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      '[00:01.00]<00:01.00>One\n[x-translated:1000:A]\n[00:02.00]Two',
+      desktop: true,
+      mornye: true,
+    );
+    final fields = find.byType(TextField);
+    final save = find.byKey(const ValueKey('lyrics-editor-save'));
+    bool enabled() => tester.widget<DesktopPushButton>(save).onPressed != null;
+    await tester.enterText(fields.first, 'Changed');
+    await tester.enterText(fields.last, 'Second');
+    await tester.pump();
+    expect(enabled(), isTrue);
+    await tester.enterText(fields.first, ' One ');
+    await tester.pump();
+    expect(enabled(), isTrue);
+    await tester.enterText(fields.last, 'Two');
+    await tester.pump();
+    expect(enabled(), isFalse);
+    await tester.enterText(fields.last, 'Last');
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(
+      saved.single,
+      '[00:01.00]<00:01.00>One\n[x-translated:1000:A]\n[00:02.00]Last',
+    );
+  });
+
+  testWidgets(
+    'pasting both original lines in one field restores a clean draft',
+    (tester) async {
+      await open(tester, 'One\nTwo', desktop: true, mornye: true);
+      final fields = find.byType(TextField);
+      final save = find.byKey(const ValueKey('lyrics-editor-save'));
+      bool enabled() =>
+          tester.widget<DesktopPushButton>(save).onPressed != null;
+      await tester.enterText(fields.first, '');
+      await tester.pump();
+      expect(enabled(), isTrue);
+      await tester.enterText(fields.last, 'One\nTwo');
+      await tester.pump();
+      expect(enabled(), isFalse);
+      await tester.enterText(fields.last, 'One\nOther');
+      await tester.pump();
+      expect(enabled(), isTrue);
+    },
+  );
 
   testWidgets('closing with changes asks before discarding them', (
     tester,

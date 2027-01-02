@@ -19,6 +19,7 @@ typedef UpNextPartPlace = ({
   /// The first line's baseline and the size of its text.
   double baseline,
   double fontSize,
+  TextStyle? style,
   double corner,
 
   /// Where a cover that fills the screen starts to fade out, or 1.
@@ -43,6 +44,7 @@ class UpNextStage extends ChangeNotifier {
   final _open = StageSpring(0, stiffness: 150, damping: .84);
   bool _pulling = false;
   double _pulled = 0;
+  double? _previewFrom;
   bool _disposed = false;
 
   /// Reduced motion: the two pages swap instead of folding.
@@ -105,6 +107,7 @@ class UpNextStage extends ChangeNotifier {
   /// Puts Up next away at once, as when the window turns.
   void reset() {
     _pulling = false;
+    _previewFrom = null;
     _open.jump(0);
     _publish();
   }
@@ -118,6 +121,7 @@ class UpNextStage extends ChangeNotifier {
 
   /// A finger moved by [delta], down being positive.
   void pull(double delta) {
+    if (_previewFrom != null) return;
     if (!_pulling) startPull();
     _pulled = (_pulled - delta / travel).clamp(-.05, 1.06);
     if (!still) _open.jump(_pulled.clamp(0.0, 1.06));
@@ -127,18 +131,25 @@ class UpNextStage extends ChangeNotifier {
 
   /// The finger let go at [velocity], in pixels a second, down positive.
   void release(double velocity) {
-    if (!_pulling) return;
+    if (!_pulling || _previewFrom != null) return;
     final speed = -velocity / travel;
     final opens = speed.abs() > 1 ? speed > 0 : _pulled > .5;
     if (opens) onSwipedOpen?.call();
     _settle(opens ? 1 : 0, speed.clamp(-6.0, 6.0));
   }
 
-  /// Android's back gesture shows a little of the player.
+  /// Cancelling a pull on the list returns it to the open queue.
+  void cancelListPull() {
+    if (_pulling && _previewFrom == null) open();
+  }
+
+  /// Android's back gesture can take over a spring partway through its
+  /// opening. Retracing the gesture should return to the same picture.
   void previewBack(double progress) {
     if (still) return;
+    final from = _previewFrom ??= _open.value;
     _pulling = true;
-    _pulled = 1 - .22 * progress;
+    _pulled = from * (1 - .22 * progress);
     _open.jump(_pulled);
     _publish();
     notifyListeners();
@@ -149,6 +160,7 @@ class UpNextStage extends ChangeNotifier {
   void _settle(double target, double velocity) {
     if (_disposed) return;
     _pulling = false;
+    _previewFrom = null;
     if (still) {
       _open.jump(target);
     } else {
@@ -161,7 +173,10 @@ class UpNextStage extends ChangeNotifier {
   }
 
   void _publish() {
-    opened.value = _pulling ? _pulled > .5 : _open.target == 1;
+    // A Back preview owns the queue's focus until the system commits it,
+    // even when the opening spring had not yet crossed halfway.
+    opened.value =
+        _previewFrom != null || (_pulling ? _pulled > .5 : _open.target == 1);
     awake.value = _pulling || _open.value > 0 || _open.target == 1;
     covers.value = !_pulling && _open.isResting && _open.value == 1;
   }
@@ -221,6 +236,7 @@ class UpNextStage extends ChangeNotifier {
           Offset(0, part._baseline ?? part.size.height),
         ).dy,
         fontSize: part._look.fontSize,
+        style: part._look.style,
         corner: part._look.corner,
         fadeStart: part._look.fadeStart,
         shade: part._look.shade,
@@ -259,6 +275,7 @@ class UpNextScope extends InheritedWidget {
 typedef UpNextPartLook = ({
   bool shown,
   double fontSize,
+  TextStyle? style,
   double corner,
   double fadeStart,
   PlayerTitleShade? shade,
@@ -273,6 +290,7 @@ class UpNextPart extends SingleChildRenderObjectWidget {
     required this.role,
     this.shown = true,
     this.fontSize = 0,
+    this.style,
     this.corner = 0,
     this.fadeStart = 1,
     this.shade,
@@ -285,6 +303,9 @@ class UpNextPart extends SingleChildRenderObjectWidget {
   /// False while the player keeps the part but hides it.
   final bool shown;
   final double fontSize;
+
+  /// The style a text leaves the player with.
+  final TextStyle? style;
   final double corner;
   final double fadeStart;
   final PlayerTitleShade? shade;
@@ -293,6 +314,7 @@ class UpNextPart extends SingleChildRenderObjectWidget {
   UpNextPartLook get _look => (
     shown: shown,
     fontSize: fontSize,
+    style: style,
     corner: corner,
     fadeStart: fadeStart,
     shade: shade,
@@ -330,11 +352,6 @@ class RenderUpNextPart extends RenderProxyBox {
   }
 
   bool _away = false;
-
-  /// A title of two lines cannot turn into one: it stays, and the card
-  /// covers it.
-  bool get _travels =>
-      role != UpNextPartRole.title || size.height < _look.fontSize * 2;
 
   void _join() {
     _stage
@@ -377,6 +394,64 @@ class RenderUpNextPart extends RenderProxyBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (!_away || !_travels) super.paint(context, offset);
+    if (!_away) super.paint(context, offset);
+  }
+}
+
+/// Draws Up next only while the player is folded. A finger can hold it at
+/// the very start, where the player draws its own parts again.
+class UpNextUnfolded extends SingleChildRenderObjectWidget {
+  const UpNextUnfolded({super.key, required this.stage, super.child});
+
+  final UpNextStage stage;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderUnfolded(stage);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant RenderObject renderObject,
+  ) => (renderObject as _RenderUnfolded).stage = stage;
+}
+
+class _RenderUnfolded extends RenderProxyBox {
+  _RenderUnfolded(this._stage);
+
+  UpNextStage _stage;
+  set stage(UpNextStage value) {
+    if (value == _stage) return;
+    if (attached) _stage.removeListener(_follow);
+    _stage = value;
+    if (attached) _stage.addListener(_follow);
+    _follow();
+  }
+
+  late bool _shown = _stage.fold > 0;
+
+  void _follow() {
+    final shown = _stage.fold > 0;
+    if (shown == _shown) return;
+    _shown = shown;
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _stage.addListener(_follow);
+    _follow();
+  }
+
+  @override
+  void detach() {
+    _stage.removeListener(_follow);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_shown) super.paint(context, offset);
   }
 }

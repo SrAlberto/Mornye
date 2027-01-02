@@ -85,7 +85,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
       onClose: _exitSelectionMode,
       onToggleSelectAll: () {
         if (allSelected) {
-          _exitSelectionMode();
+          _deselectAll();
         } else {
           _selectAll(unifiedItems);
         }
@@ -383,7 +383,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
       child: ExcludeSemantics(
         child: SizedBox.square(
           dimension: DesktopDownloadLayout.glyphButton,
-          child: Icon(icon, size: 18, color: color),
+          child: Icon(context.adaptiveIcon(icon), size: 18, color: color),
         ),
       ),
     );
@@ -484,6 +484,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
       item.networkDownloadFolder.isEmpty &&
       !isExtensionSandboxPathError(item.error) &&
       (item.errorType == DownloadErrorType.permission ||
+          isDownloadDirectoryOverlap(item.error) ||
           item.error == safPermissionLostErrorMessage ||
           item.error == downloadFolderAccessLostErrorMessage);
 
@@ -496,7 +497,9 @@ extension _QueueTabItemWidgets on _QueueTabState {
       return raw!;
     }
     if (_requiresFolderReselection(item)) {
-      return downloadFolderAccessLostErrorMessage;
+      return isDownloadDirectoryOverlap(raw)
+          ? downloadDirectoryOverlapErrorMessage
+          : downloadFolderAccessLostErrorMessage;
     }
     return item.errorMessage;
   }
@@ -515,6 +518,9 @@ extension _QueueTabItemWidgets on _QueueTabState {
     }
     if (raw == downloadFolderAccessLostErrorMessage) {
       return context.l10n.downloadErrorFolderAccessLost;
+    }
+    if (raw == downloadDirectoryOverlapErrorMessage) {
+      return context.l10n.setupAppFolderNotAllowed;
     }
     if (raw.startsWith(notFoundOnProviderPrefix)) {
       return context.l10n.downloadErrorNotFoundOnProvider(
@@ -1016,7 +1022,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
     ColorScheme colorScheme, [
     double? size,
     double radius = 8,
-    int gridCacheWidth = 200,
+    int? cacheWidth,
   ]) {
     final isDownloaded = item.source == LibraryItemSource.downloaded;
     // Grid badges line up with the card's other corner overlays.
@@ -1045,7 +1051,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
               isDownloaded,
               size,
               radius,
-              gridCacheWidth,
+              cacheWidth,
             ),
           ),
         ),
@@ -1062,7 +1068,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
           isDownloaded,
           size,
           radius,
-          gridCacheWidth,
+          cacheWidth,
         ),
       ),
     );
@@ -1074,10 +1080,10 @@ extension _QueueTabItemWidgets on _QueueTabState {
     bool isDownloaded, [
     double? size,
     double radius = 8,
-    int gridCacheWidth = 200,
+    int? cacheWidth,
   ]) {
     final corners = BorderRadius.circular(radius);
-    final cacheSize = size != null ? (size * 2).toInt() : gridCacheWidth;
+    final cacheSize = cacheWidth ?? (size != null ? (size * 2).toInt() : 200);
     final iconSize = size != null ? size * 0.4 : 32.0;
 
     Widget buildPlaceholder({
@@ -1474,7 +1480,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
     ),
     genre: item.historyItem?.genre ?? item.localItem?.genre,
     favorite: libraryCollectionsProvider.select(
-      (state) => state.containsLovedKey(item.collectionKey),
+      (state) => state.isLoved(item.toTrack()),
     ),
     onToggleFavorite: () => ref
         .read(libraryCollectionsProvider.notifier)
@@ -1506,7 +1512,7 @@ extension _QueueTabItemWidgets on _QueueTabState {
         // The time gives its room to where a server's song is kept.
         final dateStr = libraryRowDate(
           context,
-          item.addedAt,
+          _sortDate(item),
           time: status == null,
         );
         if (_touchLibrary(context)) {

@@ -118,7 +118,7 @@ internal fun Context.copyUriToTemp(
             val suffix = ext.ifBlank { ".tmp" }
             val tempFile = coreBackend.createTemporaryMediaFile(this, "saf_", suffix)
             return copyToTemporaryMediaFile(tempFile) {
-                contentResolver.openInputStream(uri)
+                openSafAudioStream(uri)
             }?.absolutePath
         } catch (e: SecurityException) {
             if (isMediaStoreUri(uri)) {
@@ -224,7 +224,7 @@ private fun Context.readMetadataFromUri(
     val displayName = buildUriDisplayName(uri, displayNameHint, fallbackExt)
     return readSafMetadataWithFallback(
         directRead = {
-            contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            openSafAudioDescriptor(uri)?.use { descriptor ->
                 if (!isSeekableSafDescriptor(descriptor)) return@use null
                 read("/proc/self/fd/${descriptor.fd}", displayName)
             }
@@ -341,7 +341,7 @@ internal fun Context.scanCueFromUri(
 /** Seekable remote documents need only tag reads, not a full audio download. */
 internal fun Context.extractCoverFromUri(coreBackend: CoreBackend, uri: Uri, outputPath: String) {
     val name = buildUriDisplayName(uri)
-    contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+    openSafAudioDescriptor(uri)?.use { descriptor ->
         if (isSeekableSafDescriptor(descriptor)) {
             coreBackend.extractCoverToFile("/proc/self/fd/${descriptor.fd}", outputPath, name)
             return
@@ -355,16 +355,42 @@ internal fun Context.extractCoverFromUri(coreBackend: CoreBackend, uri: Uri, out
     } finally { File(tempPath).delete() }
 }
 
+/**
+ * Fills the document with the file at [srcPath]. Opening it empties it, so a full volume is
+ * refused before, a song played from it gets a copy to go on with, and a broken copy is tried
+ * once more while the source is still there.
+ */
 internal fun Context.writeUriFromPath(uri: Uri, srcPath: String): Boolean {
-        val srcFile = File(srcPath)
-        if (!srcFile.exists()) return false
-        contentResolver.openOutputStream(uri, "wt")?.use { output ->
-            FileInputStream(srcFile).use { input ->
-                input.copyTo(output, bufferSize = 256 * 1024)
-            }
-        } ?: return false
-        return true
+    val source = File(srcPath)
+    if (!source.exists()) return false
+    val growth = source.length() - (safDocumentSize(uri) ?: 0L)
+    val free = safFreeBytes(uri)
+    if (free != null && growth > free) throw IOException("No space left on device")
+    try {
+        keepPlaying(uri)
+    } catch (error: Exception) {
+        android.util.Log.w("Mornye", "The playing song may stop: ${error.message}")
     }
+    return try {
+        fillDocument(uri, source)
+    } catch (_: IOException) {
+        fillDocument(uri, source)
+    }
+}
+
+private fun Context.fillDocument(uri: Uri, source: File): Boolean {
+    contentResolver.openOutputStream(uri, "wt")?.use { output ->
+        FileInputStream(source).use { it.copyTo(output, bufferSize = 256 * 1024) }
+        SafDownloadHandler.syncOutputStream(output)
+    } ?: return false
+    return true
+}
+
+private fun Context.safDocumentSize(uri: Uri): Long? = try {
+    contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }?.takeIf { it >= 0 }
+} catch (_: Exception) {
+    null
+}
 
     /**
      * The child URI must be a tree-based document URI (e.g. from SAF tree scan).

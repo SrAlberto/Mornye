@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -11,6 +12,8 @@ import 'package:mornye/widgets/desktop/context_menu.dart';
 import 'package:mornye/widgets/desktop/desktop_link_transfer_actions.dart';
 import 'package:mornye/widgets/desktop/desktop_push_button.dart';
 import 'package:mornye/widgets/desktop/desktop_selection.dart';
+import 'package:mornye/widgets/desktop/library_track_menu.dart'
+    show lovedMenuAction;
 import 'package:mornye/widgets/desktop/track_list_table.dart';
 import 'package:mornye/widgets/desktop/track_table.dart' show TrackTableLayout;
 import 'package:mornye/widgets/expressive_button.dart';
@@ -25,11 +28,13 @@ import 'package:mornye/widgets/song_row_tap.dart';
 import 'package:mornye/widgets/track_card.dart';
 import 'package:mornye/widgets/queue_swipe.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_sliver_header.dart' show SidebarRootPage;
 import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/services/file_export.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:mornye/widgets/album_detail_header.dart';
-import 'package:mornye/widgets/album_track_tile.dart' show AlbumTrackPlayButton;
+import 'package:mornye/widgets/album_track_tile.dart'
+    show AlbumRowMoreButton, AlbumTrackPlayButton, showAlbumRowMenu;
 import 'package:mornye/widgets/header_toolbar_actions.dart';
 import 'package:mornye/widgets/song_share_sheet.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
@@ -124,6 +129,9 @@ class _LibraryTracksFolderScreenState
         SelectionModeMixin<LibraryTracksFolderScreen>,
         CollapsingHeaderScrollMixin<LibraryTracksFolderScreen> {
   UserPlaylistCollection? playlist;
+
+  /// The playlist as it was last read with its songs.
+  UserPlaylistCollection? _readPlaylist;
   late final _folderData = LibraryTracksFolderData(ref);
   final _backdrop = CollectionBackdrop();
 
@@ -304,6 +312,7 @@ class _LibraryTracksFolderScreenState
   @override
   void dispose() {
     TrackArtworkFolder.instance.removeListener(_artworkFolderChanged);
+    _marked.clear();
     _find.dispose();
     super.dispose();
   }
@@ -391,9 +400,10 @@ class _LibraryTracksFolderScreenState
     };
   }
 
-  Future<void> _removeSelected() async {
+  Future<void> _removeSelected() => _removeTracks(selectedIds.toSet());
+
+  Future<void> _removeTracks(Set<String> keysToRemove) async {
     if (_isMirroredPlaylist) return;
-    final keysToRemove = selectedIds.toSet();
     if (keysToRemove.isEmpty) return;
 
     final count = keysToRemove.length;
@@ -474,6 +484,23 @@ class _LibraryTracksFolderScreenState
                   (state) => state.playlistById(playlistId),
                 ),
               );
+        // Mornye Link reads every collection again, without the songs of the
+        // playlists. The page keeps the ones it shows until they are back.
+        if (playlist?.tracksLoaded ?? true) {
+          _readPlaylist = playlist;
+        } else if (_readPlaylist case final read?) {
+          playlist = read;
+        }
+        if (playlistId != null) {
+          ref.listen(
+            libraryCollectionsProvider.select(
+              (state) => state.playlistById(playlistId)?.tracksLoaded,
+            ),
+            (before, loaded) {
+              if (before == true && loaded == false) _loadPlaylist();
+            },
+          );
+        }
         entries = playlist?.tracks ?? const <CollectionTrackEntry>[];
         break;
     }
@@ -583,6 +610,7 @@ class _LibraryTracksFolderScreenState
           .watch(localLibraryCoversProvider(_folderData.coverRequest))
           .maybeWhen(data: (covers) => covers, orElse: () => null);
     }
+    if (!showsSelectionBar) _marked.clear();
     final scaffold = CollectionScaffold(
       scrollController: scrollController,
       isSelectionMode: showsSelectionBar,
@@ -768,6 +796,14 @@ class _LibraryTracksFolderScreenState
                                   ? () => toggleSelection(entry.key)
                                   : null,
                               onLongPress: () => holdToSelect(entry.key),
+                              onMore: context.isMornye && !isDesktopPlatform
+                                  ? (button, isPlaying, play) => _showRowMenu(
+                                      button,
+                                      entry,
+                                      isPlaying: isPlaying,
+                                      onPlay: play,
+                                    )
+                                  : null,
                             ),
                           ),
                         ),
@@ -895,6 +931,24 @@ class _LibraryTracksFolderScreenState
     }
   }
 
+  late final _marked = MarkedSongs(
+    find: (tracks, isCancelled) =>
+        findMarkedSongFiles(ref, tracks, isCancelled),
+    onFound: () {
+      if (mounted) setState(() {});
+    },
+  );
+
+  /// Runs [action] with the files of [tracks], the marked songs, once all of
+  /// them are found.
+  Future<void> _withFiles(
+    List<Track> tracks,
+    FutureOr<void> Function(List<PlayableMedia> files) action,
+  ) async {
+    if (!await _marked.settle(tracks) || !mounted) return;
+    await action(_marked.mediaOf(tracks));
+  }
+
   CollectionTrackFilesRequest get _selectedTrackFiles =>
       CollectionTrackFilesRequest(_folderData.selectedTracks(selectedIds));
 
@@ -967,6 +1021,66 @@ class _LibraryTracksFolderScreenState
     } finally {
       if (mounted) setState(() => _trackActionInProgress = false);
     }
+  }
+
+  /// The menu under the More glyph of a row on a Mornye phone or tablet,
+  /// where a hold selects.
+  Future<void> _showRowMenu(
+    BuildContext button,
+    CollectionTrackEntry entry, {
+    required bool isPlaying,
+    required VoidCallback onPlay,
+  }) async {
+    final track = entry.track;
+    final media = await ref
+        .read(
+          collectionTrackFilesProvider(
+            CollectionTrackFilesRequest([track]),
+          ).future,
+        )
+        .catchError((Object _) => <PlayableMedia>[]);
+    if (!mounted || !button.mounted) return;
+    final l10n = context.l10n;
+    final canQueue = media.isNotEmpty && ref.read(playerUiEnabledProvider);
+    showAlbumRowMenu(
+      button,
+      isPlaying: isPlaying,
+      onPlay: onPlay,
+      groups: [
+        [
+          if (canQueue)
+            for (final next in [true, false])
+              ContextMenuAction(
+                icon: next ? Icons.playlist_play : Icons.queue_music,
+                label: next ? l10n.trackPlayNext : l10n.trackAddToQueue,
+                kind: next ? MenuKind.playNext : MenuKind.addToQueue,
+                onSelected: () => _playSelectedFiles(media, playNext: next),
+              ),
+        ],
+        [
+          ContextMenuAction(
+            icon: Icons.playlist_add,
+            label: l10n.collectionAddToPlaylist,
+            kind: MenuKind.addToPlaylist,
+            onSelected: () => _addSelectedToPlaylist([track]),
+          ),
+          ContextMenuAction(
+            icon: Icons.info_outline,
+            label: l10n.desktopMenuShowDetails,
+            onSelected: () => _openCollectionTrack(context, ref, track),
+          ),
+        ],
+        if (!_isMirroredPlaylist)
+          [
+            ContextMenuAction(
+              icon: Icons.remove_circle_outline,
+              label: _removeLabel,
+              destructive: true,
+              onSelected: () => _removeTracks({entry.key}),
+            ),
+          ],
+      ],
+    );
   }
 
   /// The right-click menu of a desktop row: the selection bar's actions for
@@ -1057,6 +1171,13 @@ class _LibraryTracksFolderScreenState
           kind: MenuKind.addToPlaylist,
           onSelected: () => _addSelectedToPlaylist(request.tracks),
         ),
+        if (widget.mode != LibraryTracksFolderMode.loved)
+          lovedMenuAction(
+            context,
+            ref,
+            request.tracks,
+            onDone: exitSelectionMode,
+          ),
       ],
       if (widget.mode != LibraryTracksFolderMode.wishlist)
         desktopLinkTransferTrackActions(
@@ -1122,15 +1243,15 @@ class _LibraryTracksFolderScreenState
   ) {
     final selectedCount = selectedIds.length;
     final isWishlist = widget.mode == LibraryTracksFolderMode.wishlist;
-    final request = _selectedTrackFiles;
-    final files = selectedCount == 0
-        ? const <PlayableMedia>[]
-        : ref.watch(collectionTrackFilesProvider(request)).value ??
-              const <PlayableMedia>[];
-    final flacEligible = selectedCount == 0
-        ? const <LocalLibraryItem>[]
-        : ref.watch(collectionTrackFlacCandidatesProvider(request)).value ??
-              const <LocalLibraryItem>[];
+    final tracks = _folderData.selectedTracks(selectedIds).toList();
+    ref.listen(localLibraryIndexRevisionProvider, (_, _) {
+      _marked
+        ..refresh()
+        ..want(tracks);
+    });
+    _marked.want(tracks);
+    final files = _marked.mediaOf(tracks);
+    final flacEligible = _marked.flacOf(tracks);
     final showPlayer = ref.watch(playerUiEnabledProvider);
     final paths = _localPaths(files);
     final localCount = paths.length;
@@ -1151,14 +1272,19 @@ class _LibraryTracksFolderScreenState
                     '${context.l10n.queueFlacAction} (${flacEligible.length})',
                 onPressed: _trackActionInProgress
                     ? null
-                    : () => _queueSelectedAsFlac(flacEligible),
+                    : () => _withFiles(
+                        tracks,
+                        (_) => _queueSelectedAsFlac(_marked.flacOf(tracks)),
+                      ),
                 colorScheme: colorScheme,
               ),
             SelectionActionButton(
               id: SelectionActionId.play,
               icon: Icons.play_arrow,
               label: context.l10n.tooltipPlay,
-              onPressed: canPlay ? () => _playSelectedFiles(files) : null,
+              onPressed: canPlay
+                  ? () => _withFiles(tracks, _playSelectedFiles)
+                  : null,
               colorScheme: colorScheme,
             ),
             if (showPlayer)
@@ -1172,7 +1298,10 @@ class _LibraryTracksFolderScreenState
                       ? context.l10n.trackPlayNext
                       : context.l10n.trackAddToQueue,
                   onPressed: canPlay
-                      ? () => _playSelectedFiles(files, playNext: next)
+                      ? () => _withFiles(
+                          tracks,
+                          (files) => _playSelectedFiles(files, playNext: next),
+                        )
                       : null,
                   colorScheme: colorScheme,
                 ),
@@ -1182,7 +1311,7 @@ class _LibraryTracksFolderScreenState
                 icon: Icons.download,
                 label: '${context.l10n.settingsDownload} ($selectedCount)',
                 onPressed: selectedCount > 0
-                    ? () => _downloadSelected(request.tracks)
+                    ? () => _downloadSelected(tracks)
                     : null,
                 colorScheme: colorScheme,
               ),
@@ -1191,17 +1320,27 @@ class _LibraryTracksFolderScreenState
               icon: Icons.playlist_add,
               label: '${context.l10n.collectionAddToPlaylist} ($selectedCount)',
               onPressed: selectedCount > 0
-                  ? () => _addSelectedToPlaylist(request.tracks)
+                  ? () => _addSelectedToPlaylist(tracks)
                   : null,
               colorScheme: colorScheme,
             ),
+            if (widget.mode != LibraryTracksFolderMode.loved)
+              loveSelectionButton(
+                context,
+                ref,
+                tracks,
+                onDone: exitSelectionMode,
+              ),
             if (deviceTransferSupported && localCount > 0)
               SelectionActionButton(
                 id: SelectionActionId.transferToDevice,
                 icon: Icons.usb_rounded,
                 label: context.l10n.deviceTransfer,
                 onPressed: canPlay
-                    ? () => _transferSelected(files, selectedCount)
+                    ? () => _withFiles(
+                        tracks,
+                        (files) => _transferSelected(files, selectedCount),
+                      )
                     : null,
                 colorScheme: colorScheme,
               ),
@@ -1227,7 +1366,10 @@ class _LibraryTracksFolderScreenState
                 destructive: true,
                 onPressed: _trackActionInProgress
                     ? null
-                    : () => _deleteSelectedFiles(paths),
+                    : () => _withFiles(
+                        tracks,
+                        (files) => _deleteSelectedFiles(_localPaths(files)),
+                      ),
               ),
           ],
         ),
@@ -1237,7 +1379,10 @@ class _LibraryTracksFolderScreenState
             count: _trackActionInProgress ? 0 : localCount,
             colorScheme: colorScheme,
             label: deleteLabel,
-            onPressed: () => _deleteSelectedFiles(paths),
+            onPressed: () => _withFiles(
+              tracks,
+              (files) => _deleteSelectedFiles(_localPaths(files)),
+            ),
           ),
         ],
       ],
@@ -1619,6 +1764,28 @@ class _LibraryTracksFolderScreenState
                 _buildDownloadAllCenterButton(_folderData.tracks, count),
               ],
             )
+          : context.isMornye
+          // Download All stands where an album has "+".
+          ? MornyePlayRow(
+              playLabel: context.l10n.tooltipPlay,
+              onPlay: () => _playAll(_folderData.tracks),
+              leading: [
+                MornyePlayRowButton(
+                  key: const ValueKey('collection-shuffle'),
+                  icon: Icons.shuffle,
+                  tooltip: context.l10n.actionShuffle,
+                  onPressed: () => _shuffleAll(_folderData.tracks),
+                ),
+              ],
+              trailing: [
+                MornyePlayRowButton(
+                  key: const ValueKey('collection-download-all'),
+                  icon: Icons.download_rounded,
+                  tooltip: context.l10n.downloadAllCount(count),
+                  onPressed: () => _confirmDownloadAll(_folderData.tracks),
+                ),
+              ],
+            )
           : Builder(
               builder: (context) => switch (HeroScope.placeOf(context)) {
                 HeroPlace.corner => _buildHeroPlay(_folderData.tracks),
@@ -1674,7 +1841,13 @@ class _LibraryTracksFolderScreenState
       // header of Mornye places its 36 pt button itself.
       leading: plain
           ? back(buttonSize: 36, iconSize: 18)
-          : Center(child: back()),
+          // The header leaves out the way back beside a tablet's sidebar.
+          : context.isMornye &&
+                !isSelectionMode &&
+                !_editingOrder &&
+                SidebarRootPage.of(context)
+          ? null
+          : Center(widthFactor: 1, child: back()),
     );
   }
 
@@ -1977,6 +2150,11 @@ class _CollectionTrackTile extends ConsumerWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
+  /// Opens the song's menu from its More glyph, which then stands in for the
+  /// row's button. See [AlbumTrackTile.onMore].
+  final void Function(BuildContext button, bool isPlaying, VoidCallback play)?
+  onMore;
+
   const _CollectionTrackTile({
     required this.entry,
     this.artworkSource,
@@ -1989,6 +2167,7 @@ class _CollectionTrackTile extends ConsumerWidget {
     this.isSelected = false,
     this.onTap,
     this.onLongPress,
+    this.onMore,
   });
 
   @override
@@ -2127,7 +2306,11 @@ class _CollectionTrackTile extends ConsumerWidget {
       ),
       // The button reads its colours inside the row, which follow the fill
       // of the current track.
-      trailing: hasFile
+      trailing: hasFile && onMore != null
+          ? AlbumRowMoreButton(
+              onPressed: (button) => onMore!(button, isPlaying, play),
+            )
+          : hasFile
           ? Builder(
               builder: (context) {
                 final colorScheme = Theme.of(context).colorScheme;
@@ -2197,7 +2380,10 @@ class _CollectionTrackTile extends ConsumerWidget {
       width: size,
       height: size,
       color: colorScheme.surfaceContainerHighest,
-      child: Icon(Icons.music_note, color: colorScheme.onSurfaceVariant),
+      child: Icon(
+        context.adaptiveIcon(Icons.music_note),
+        color: colorScheme.onSurfaceVariant,
+      ),
     );
 
     return LocalOrNetworkCoverImage(

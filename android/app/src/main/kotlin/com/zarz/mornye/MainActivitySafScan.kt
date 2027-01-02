@@ -1,5 +1,6 @@
 package com.zarz.mornye
 
+import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -123,14 +124,6 @@ internal fun MainActivity.loadExistingFilesFromSnapshot(snapshotPath: String): M
         return result
     }
 
-    // Keep the SAF folder walk aligned with the backend's supported audio formats.
-    // CUE files are handled separately.
-    private val libraryScanAudioExtensions = setOf(
-        ".flac", ".m4a", ".mp4", ".aac", ".mp3", ".opus", ".ogg",
-        ".ac3", ".ec3", ".eac3", ".ac4",
-        ".ape", ".wv", ".mpc", ".wav", ".aiff", ".aif", ".dsf", ".dff"
-    )
-
 private const val SAF_SCAN_PAUSE_POLL_MS = 100L
 
 /**
@@ -176,10 +169,11 @@ internal fun MainActivity.scanSafTree(
             throw java.util.concurrent.CancellationException("SAF library scan cancelled")
         }
 
+        // Before the folder opens, which can take a slow provider seconds.
+        safScanCancel = false
         val (_, root, rootChildren) = resolveReadableSafTreeOrThrow(treeUriStr)
 
         resetSafScanProgress()
-        safScanCancel = false
         safScanActive = true
         updateSafScanProgress {
             it.scannedFiles = earlyCheckpoint.size
@@ -190,9 +184,8 @@ internal fun MainActivity.scanSafTree(
             }
         }
 
-        val supportedAudioExt = libraryScanAudioExtensions
         data class SafAudioEntry(
-            val doc: DocumentFile,
+            val uri: Uri,
             val name: String,
             val lastModified: Long,
             val folderImage: SafChildEntry?,
@@ -250,7 +243,7 @@ internal fun MainActivity.scanSafTree(
                     if (child.isDirectory) {
                         val childName = child.name ?: continue
                         val childPath = if (path.isBlank()) childName else "$path/$childName"
-                        val childUri = child.doc.uri.toString()
+                        val childUri = child.uri.toString()
                         if (childUri == dirUri || visitedDirUris.contains(childUri)) {
                             continue
                         }
@@ -262,14 +255,14 @@ internal fun MainActivity.scanSafTree(
                         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                         if (ext == "cue") {
                             cueFiles.add(SafCueEntry(child.doc, dir, name, lastModified, folderImage))
-                        } else if (ext.isNotBlank() && supportedAudioExt.contains(".$ext")) {
-                            audioFiles.add(SafAudioEntry(child.doc, name, lastModified, folderImage))
+                        } else if (ext in libraryScanAudioExtensions) {
+                            audioFiles.add(SafAudioEntry(child.uri, name, lastModified, folderImage))
                         }
                     }
                 } catch (e: Exception) {
                     traversalErrors++
                     updateSafScanProgress { it.errorCount = traversalErrors }
-                    reportLibraryScanError(child.doc.uri.toString(), "Inspect entry", e.message ?: e.javaClass.simpleName)
+                    reportLibraryScanError(child.uri.toString(), "Inspect entry", e.message ?: e.javaClass.simpleName)
                 }
             }
         }
@@ -403,8 +396,13 @@ internal fun MainActivity.scanSafTree(
                     continue
                 }
 
+                val reference = cueAudioReference(tempCuePath)
+                if (reference.severalFiles) {
+                    scanned++
+                    continue
+                }
                 val audioDoc = resolveCueSheetAudio(
-                    tempCuePath,
+                    reference,
                     parentDir,
                     cueName,
                     safChildLookupCache,
@@ -457,7 +455,6 @@ internal fun MainActivity.scanSafTree(
 
         val pendingAudio = mutableListOf<SafAudioEntry>()
         for (audio in audioFiles) {
-            val doc = audio.doc
             if (safScanStopRequested()) {
                 flushWriters()
                 ndjsonWriter?.close()
@@ -466,7 +463,7 @@ internal fun MainActivity.scanSafTree(
                 return cancelledResult()
             }
 
-            val stableUri = doc.uri.toString()
+            val stableUri = audio.uri.toString()
             val lastModified = audio.lastModified
             if (checkpointed(stableUri, lastModified)) {
                 continue
@@ -490,8 +487,7 @@ internal fun MainActivity.scanSafTree(
             pendingAudio,
             cancelled = { safScanStopRequested() },
             task = { audio ->
-                val doc = audio.doc
-                val stableUri = doc.uri.toString()
+                val stableUri = audio.uri.toString()
                 val name = audio.name
                 val lastModified = audio.lastModified
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -501,7 +497,7 @@ internal fun MainActivity.scanSafTree(
                 val metadata = try {
                     readAudioMetadataFromUri(
                         coreBackend,
-                        doc.uri,
+                        audio.uri,
                         name,
                         fallbackExt,
                         coverCacheKey,
@@ -521,7 +517,7 @@ internal fun MainActivity.scanSafTree(
             if (outcome == null) {
                 errors++
                 val error = result.exceptionOrNull()
-                reportLibraryScanError(audio.doc.uri.toString(), "Read metadata", error?.message ?: "Metadata task failed")
+                reportLibraryScanError(audio.uri.toString(), "Read metadata", error?.message ?: "Metadata task failed")
             } else {
                 updateSafScanProgress { it.currentFile = outcome.name }
                 val metadataObj = outcome.metadata
@@ -602,20 +598,20 @@ internal fun MainActivity.scanSafTreeIncremental(
         existingFiles: Map<String, Long>,
         cancelled: () -> Boolean = { false },
     ): Any {
+        // Before the folder opens, which can take a slow provider seconds.
+        safScanCancel = false
         val (_, root, rootChildren) = resolveReadableSafTreeOrThrow(treeUriStr)
 
         resetSafScanProgress()
-        safScanCancel = false
         safScanActive = true
         updateSafScanProgress {
             it.currentFile = "Scanning folders..."
         }
 
-        val supportedAudioExt = libraryScanAudioExtensions
         // Names and timestamps come from the directory listing; querying each
         // document again costs a provider round trip per changed file.
         data class ChangedAudio(
-            val doc: DocumentFile,
+            val uri: Uri,
             val name: String,
             val lastModified: Long,
             val folderImage: SafChildEntry?,
@@ -698,13 +694,13 @@ internal fun MainActivity.scanSafTreeIncremental(
                     if (child.isDirectory) {
                         val childName = child.name ?: continue
                         val childPath = if (path.isBlank()) childName else "$path/$childName"
-                        val childUri = child.doc.uri.toString()
+                        val childUri = child.uri.toString()
                         if (childUri == dirUri || visitedDirUris.contains(childUri)) {
                             continue
                         }
                         queue.add(child.doc to childPath)
                     } else {
-                        val uriStr = child.doc.uri.toString()
+                        val uriStr = child.uri.toString()
                         val name = child.name
                         if (name != null && isIncompleteSafFileName(name)) continue
                         currentUris.add(uriStr)
@@ -725,19 +721,19 @@ internal fun MainActivity.scanSafTreeIncremental(
                             } else {
                                 cueFilesToScan.add(CueEntry(child.doc, dir, name, lastModified, folderImage))
                             }
-                        } else if (ext.isNotBlank() && supportedAudioExt.contains(".$ext")) {
+                        } else if (ext in libraryScanAudioExtensions) {
                             val existingModified = existingFiles[uriStr]
                             val lastModified = child.lastModified
 
                             if (existingModified == null || existingModified != lastModified) {
-                                audioFiles.add(ChangedAudio(child.doc, name, lastModified, folderImage))
+                                audioFiles.add(ChangedAudio(child.uri, name, lastModified, folderImage))
                             }
                         }
                     }
                 } catch (e: Exception) {
                     traversalErrors++
                     updateSafScanProgress { it.errorCount = traversalErrors }
-                    reportLibraryScanError(child.doc.uri.toString(), "Inspect entry", e.message ?: e.javaClass.simpleName)
+                    reportLibraryScanError(child.uri.toString(), "Inspect entry", e.message ?: e.javaClass.simpleName)
                 }
             }
         }
@@ -823,8 +819,13 @@ internal fun MainActivity.scanSafTreeIncremental(
                     continue
                 }
 
+                val reference = cueAudioReference(tempCuePath)
+                if (reference.severalFiles) {
+                    scanned++
+                    continue
+                }
                 val audioDoc = resolveCueSheetAudio(
-                    tempCuePath,
+                    reference,
                     parentDir,
                     cueName,
                     safChildLookupCache,
@@ -872,7 +873,12 @@ internal fun MainActivity.scanSafTreeIncremental(
                     open = { contentResolver.openInputStream(cueDoc.uri)?.bufferedReader() },
                     retryOnDenied = isMediaStoreUri(cueDoc.uri),
                 )
-                if (reference != null) {
+                if (reference?.severalFiles == true) {
+                    // Rows that an earlier version made of the sheet.
+                    currentUris.removeAll(
+                        existingCueVirtualPaths[cueDoc.uri.toString()].orEmpty().toSet(),
+                    )
+                } else if (reference != null) {
                     val audioDoc = resolveCueAudioSibling(
                         parentDir,
                         cueName,
@@ -903,7 +909,7 @@ internal fun MainActivity.scanSafTreeIncremental(
         val pendingAudio = mutableListOf<ChangedAudio>()
         for (audio in audioFiles) {
             if (safScanStopRequested(cancelled)) return cancelledIncrementalResult()
-            if (cueReferencedAudioUris.contains(audio.doc.uri.toString())) {
+            if (cueReferencedAudioUris.contains(audio.uri.toString())) {
                 scanned++
                 reportProcessed()
             } else {
@@ -919,12 +925,12 @@ internal fun MainActivity.scanSafTreeIncremental(
                 val fallbackExt = if (ext.isNotBlank()) ".${ext}" else null
                 readAudioMetadataFromUri(
                     coreBackend,
-                    audio.doc.uri,
+                    audio.uri,
                     audio.name,
                     fallbackExt,
-                    buildLibraryCoverCacheKey(audio.doc.uri.toString(), audio.lastModified),
+                    buildLibraryCoverCacheKey(audio.uri.toString(), audio.lastModified),
                     onFailure = { message ->
-                        reportLibraryScanError(audio.doc.uri.toString(), "Read metadata", message)
+                        reportLibraryScanError(audio.uri.toString(), "Read metadata", message)
                     },
                 )?.also {
                     if (!it.optBoolean("isVideo")) folderCovers.fill(it, audio.folderImage)
@@ -936,16 +942,16 @@ internal fun MainActivity.scanSafTreeIncremental(
             val metadataObj = try {
                 result.getOrThrow()
             } catch (error: Exception) {
-                reportLibraryScanError(audio.doc.uri.toString(), "Read metadata", error.message ?: error.javaClass.simpleName)
+                reportLibraryScanError(audio.uri.toString(), "Read metadata", error.message ?: error.javaClass.simpleName)
                 throw error
             }
             if (metadataObj == null) {
                 errors++
             } else if (metadataObj.optBoolean("isVideo")) {
-                currentUris.remove(audio.doc.uri.toString())
+                currentUris.remove(audio.uri.toString())
             } else {
                 try {
-                    val stableUri = audio.doc.uri.toString()
+                    val stableUri = audio.uri.toString()
                     metadataObj.put("id", buildStableLibraryId(stableUri))
                     metadataObj.put("filePath", stableUri)
                     metadataObj.put("fileModTime", audio.lastModified)
@@ -953,7 +959,7 @@ internal fun MainActivity.scanSafTreeIncremental(
                     putFile(metadataObj)
                 } catch (error: Exception) {
                     errors++
-                    reportLibraryScanError(audio.doc.uri.toString(), "Index track", error.message ?: error.javaClass.simpleName)
+                    reportLibraryScanError(audio.uri.toString(), "Index track", error.message ?: error.javaClass.simpleName)
                 }
             }
             scanned++
