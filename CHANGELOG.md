@@ -11,6 +11,18 @@ first: the dialog stops at 2000 characters in versions before 5.4.5 and at
 Versions 4.9.7 to 5.4.0 have their notes on the
 [releases page](https://github.com/SrAlberto/Mornye/releases).
 
+## [5.6.8-beta.1] - 2027-01-02
+
+### Added
+
+- **Mornye 5.6.7**: This beta is the next preview after 5.6.7 and brings the full 5.6.7 update to the fork, including mixing vocals and instruments, custom players and lock screens, word-by-word lyrics, custom accent colors and animation controls, new sorting and queue options, software volume for Direct USB, Android TV and Android Auto pages, stereo Dolby on USB DACs, and the other improvements and fixes listed under [5.6.7](#567---2027-01-01).
+- **Fork features**: Keeps the fork's Subsonic playlist mirroring and Discord Rich Presence production builds.
+
+### Fixed
+
+- **Update checks**: Pre-release suffixes are compared correctly, so devices on a beta are only offered newer builds.
+- **Stability**: Includes all fixes from Mornye 5.6.7 and the Android and Windows release pipeline updates.
+
 ## [5.6.2-beta.1] - 2026-12-28
 
 ### Added
